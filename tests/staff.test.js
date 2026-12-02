@@ -11,13 +11,13 @@ async function startServer(dir) {
   const port = 19000 + Math.floor(Math.random() * 10000);
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js'], {
     cwd: fileURLToPath(new URL('../', import.meta.url)),
-    env: { ...process.env, PORT: String(port), DATA_DIR: dir, ADMIN_PASSWORD: 'test-password-123', SOFTRASYS_DISABLED: '1' },
+    env: { ...process.env, PORT: String(port), DATA_DIR: dir, ENV_FILE: path.join(dir, '.env'), BACKUP_DISABLED: '1', ADMIN_PASSWORD: 'test-password-123', SOFTRASYS_DISABLED: '1' },
     windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let errors = '';
   child.stderr.on('data', (data) => { errors += data; });
   const stop = async () => {
-    if (child.exitCode != null) return;
+    if (child.exitCode != null || child.signalCode != null) return;
     const exited = new Promise((resolve) => child.once('exit', resolve));
     child.kill(); await exited;
   };

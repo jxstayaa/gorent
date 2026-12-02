@@ -1,5 +1,5 @@
 import { phoneCountries } from '../components/PhoneInput.jsx';
-import { useState } from 'preact/hooks';
+import { useState, useEffect } from 'preact/hooks';
 import { api, downloadAuth, token } from '../api.js';
 import { data, settings, act, me, toast, reload } from '../store.js';
 import { PageHeader, Card, Tabs, Field, Select, useForm, FormModal, Badge } from '../components/ui.jsx';
@@ -74,7 +74,7 @@ function Tracking() {
           <p class="muted">The server asks SOFTRASYS once a minute for new GPS records. Cars are linked by plate number; link the rest below. Each car's mileage then follows the tracker: the car's OBD odometer when it reports one, otherwise the GPS distance added to the last odometer staff read at pick-up, return, the garage or a fuel stop.</p>
           <div class="grid g3">
             <Field label="Username"><input autocomplete="off" {...f.bind('softrasysUsername')} /></Field>
-            <Field label="Password" hint={s.softrasysPasswordSet ? 'Saved. Leave empty to keep it.' : 'Not set'}><input type="password" autocomplete="new-password" {...f.bind('softrasysPassword')} /></Field>
+            <Field label="Password" hint={s.softrasysPasswordSet ? 'Saved on this PC, not in the database. Leave empty to keep it.' : 'Not set'}><input type="password" autocomplete="new-password" {...f.bind('softrasysPassword')} /></Field>
             <Field label="Feed"><span class="check"><input type="checkbox" {...f.bind('softrasysEnabled', 'checkbox')} /> Track the fleet</span></Field>
           </div>
           <dl class="kv tight">
@@ -247,10 +247,30 @@ function Backup() {
       toast('Backup restored');
     } catch (err) { toast(err.message, 'error'); }
   };
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api.get('/api/backup/status').then(setStatus).catch(() => {}); }, []);
+  const runNow = async () => {
+    setBusy(true);
+    try {
+      const s = await api.post('/api/backup/run');
+      setStatus(s);
+      toast(s.error ? s.error : s.copyDir ? 'Backed up, and copied to the off-site folder' : 'Backed up on this PC', s.error ? 'error' : 'ok');
+    } catch (e) { toast(e.message, 'error'); }
+    setBusy(false);
+  };
   return (
     <Card title="Backup & restore">
-      <p>The database is <code>data/gorent.sqlite</code>. The first change each day copies it to <code>data/backups/</code>. Download a copy and keep it somewhere else. ID scans and agency files live in <code>data/uploads/</code> and need to be copied with the database.</p>
+      <p>Every 6 hours the database and the uploaded files (ID scans, agency papers) are copied to <code>data/backups/</code>, keeping the last 30 days. When an off-site folder is set (Google Drive), the same copies go there too.</p>
+      <dl class="kv tight">
+        <dt>Last backup</dt><dd>{status?.at ? fmtDateTime(status.at) : 'Not yet since the server started'}</dd>
+        <dt>Off-site copy</dt><dd>{!status?.copyDir
+          ? <span class="neg">Not set up. Add BACKUP_COPY_DIR to the .env file.</span>
+          : status.error ? <span class="neg">{status.error}</span>
+            : status.copied ? <span class="pos">OK · {status.copyDir}</span> : status.copyDir}</dd>
+      </dl>
       <div class="form-actions">
+        <button class="btn" disabled={busy} onClick={runNow}>{busy ? 'Backing up…' : 'Back up now'}</button>
         <button class="btn primary" onClick={download}>Download backup</button>
         <label class="btn danger ghost">Restore from file…<input type="file" accept=".sqlite,application/vnd.sqlite3,application/octet-stream" hidden onChange={restore} /></label>
       </div>

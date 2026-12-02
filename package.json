@@ -9,7 +9,10 @@
     "build": "vite build",
     "start": "node --disable-warning=ExperimentalWarning server/index.js",
     "seed": "node server/seed.js",
-    "test": "node --test shared/*.test.js tests/*.test.js"
+    "test": "node --test shared/*.test.js tests/*.test.js",
+    "test-copy": "node --disable-warning=ExperimentalWarning scripts/test-copy.mjs",
+    "start:test": "node --disable-warning=ExperimentalWarning scripts/start-test.mjs",
+    "build:test": "vite build --outDir ../gorent-test/dist --emptyOutDir"
   },
   "engines": {
     "node": ">=22"

@@ -326,3 +326,14 @@ Dockerfile, docker-compose.yml, .env.example
 - In **Reports**, select a car or click **Detailed report**. The date range scopes net revenue, VAT, receipts, balances, direct costs, profit, rental history and mileage. Invoices/costs use document dates, receipts use payment dates, and balances include all recorded payments to date. Mileage includes completed rentals returned in the period. Utilization uses actual rental time within the elapsed selected period, excluding future days. General overhead is shown separately from each car's direct profit. Each detail section has its own CSV export.
 
 Run `npm test` for calculation, validation, reporting, API and local OCR tests, and `npm run build` for the production UI. API tests start a temporary server with an isolated database and remove it afterward.
+
+## Test copy and backups
+
+- `npm run test-copy` copies the live data to `../gorent-test` (no SOFTRASYS login in it).
+  `npm run test-copy -- --from <backup.sqlite>` restores a backup there instead, to prove it works.
+- `npm run build:test` then `npm run start:test` runs the test copy on http://localhost:8081, next to the
+  live app on 8080. It has its own build and `.env`, never calls SOFTRASYS and makes no off-site copies.
+- Every 6 hours the server backs up the database and the uploads to `data/backups/` (last 30 days kept).
+  Set `BACKUP_COPY_DIR` in `.env` (e.g. a Google Drive folder) to copy them off this PC as well.
+  Settings → Backup shows the last backup and whether the off-site copy worked.
+- The SOFTRASYS login is kept in `.env` (`SOFTRASYS_USERNAME`, `SOFTRASYS_PASSWORD`), never in the database.

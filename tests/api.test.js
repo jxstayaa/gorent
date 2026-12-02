@@ -12,7 +12,7 @@ test('customer documents, phones, rental returns and VAT work through the API', 
   const port = 19000 + Math.floor(Math.random() * 10000);
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js'], {
     cwd: fileURLToPath(new URL('../', import.meta.url)),
-    env: { ...process.env, PORT: String(port), DATA_DIR: dir, ADMIN_PASSWORD: 'test-password-123' },
+    env: { ...process.env, PORT: String(port), DATA_DIR: dir, ENV_FILE: path.join(dir, '.env'), BACKUP_DISABLED: '1', ADMIN_PASSWORD: 'test-password-123' },
     windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let errors = '';

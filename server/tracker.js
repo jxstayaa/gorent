@@ -129,7 +129,8 @@ export function applyRecords(records) {
 export async function syncTracker({ manual = false } = {}) {
   const { db, data } = ctx;
   const settings = data.settings;
-  if (!settings.softrasysEnabled || !settings.softrasysUsername || !settings.softrasysPassword) {
+  const login = ctx.login();
+  if (!settings.softrasysEnabled || !login.username || !login.password) {
     if (manual) {
       const error = new Error('Enter the SOFTRASYS username and password, turn the feed on, and save');
       error.status = 400;
@@ -152,7 +153,7 @@ export async function syncTracker({ manual = false } = {}) {
   try {
     const cursor = settings.softrasysCursor || '0';
     const { rows, endpoint } = await fetchLog({
-      username: settings.softrasysUsername, password: settings.softrasysPassword,
+      username: login.username, password: login.password,
       lastLogId: cursor, endpoint: settings.softrasysEndpoint,
     });
     const applied = applyRecords(rows);

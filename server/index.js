@@ -1,7 +1,8 @@
 // GoRent back-office API + static file server.
 // Configuration comes from environment variables or a .env file – see .env.example.
 
-import './env.js';
+import { saveEnv } from './env.js';
+import { runBackups } from './backup.js';
 import { normalizePhone, getCountries } from '../shared/phone.js';
 import { validateIdDocument } from '../shared/id-document.js';
 import { recognizeId } from './ocr.js';
@@ -22,7 +23,7 @@ import { bindTracker, startTracker, syncTracker, recordReading, linkVehicle, unl
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = +process.env.PORT || 8080;
 const DATA_DIR = path.resolve(ROOT, process.env.DATA_DIR || 'data');
-const DIST = path.join(ROOT, 'dist');
+const DIST = path.resolve(ROOT, process.env.DIST_DIR || 'dist');
 const UPLOADS = path.join(DATA_DIR, 'uploads');
 fs.mkdirSync(UPLOADS, { recursive: true });
 const SESSION_DAYS = 30;
@@ -942,10 +943,14 @@ route('POST', '/api/me/password', ({ body, user }) => {
   return { ok: true };
 });
 
+/** The SOFTRASYS login lives in the .env file on this PC, never in the database (so never in a backup). */
+const softrasysLogin = () => ({ username: process.env.SOFTRASYS_USERNAME || '', password: process.env.SOFTRASYS_PASSWORD || '' });
+
 /** Settings as the UI sees them: the SOFTRASYS password never leaves the server. */
 function settingsView() {
-  const { softrasysPassword, softrasysCursor, softrasysNoAutoLink, ...rest } = D.settings;
-  return { ...rest, softrasysPasswordSet: !!softrasysPassword };
+  const { softrasysPassword, softrasysUsername, softrasysCursor, softrasysNoAutoLink, ...rest } = D.settings;
+  const login = softrasysLogin();
+  return { ...rest, softrasysUsername: login.username, softrasysPasswordSet: !!login.password };
 }
 
 /** Live GPS state of every tracked car, without the bookkeeping fields. */
@@ -1011,12 +1016,13 @@ route('PUT', '/api/settings', ({ body }) => {
   if ('staff' in body) body.staff = checkStaffList(body.staff);
   for (const k of allowed) if (k in body) D.settings[k] = body[k];
   for (const k of ['taxRate', 'graceHours', 'invoiceDueDays']) D.settings[k] = +D.settings[k] || 0;
-  // An empty password field keeps the saved one. New credentials start again from the live snapshot.
-  const username = 'softrasysUsername' in body ? String(body.softrasysUsername || '').trim() : D.settings.softrasysUsername;
-  const password = body.softrasysPassword ? String(body.softrasysPassword) : D.settings.softrasysPassword;
-  if (username !== D.settings.softrasysUsername || password !== D.settings.softrasysPassword) {
-    D.settings.softrasysUsername = username;
-    D.settings.softrasysPassword = password;
+  // An empty password field keeps the saved one. The login is written to .env, not the database.
+  // New credentials start again from the live snapshot.
+  const login = softrasysLogin();
+  const username = 'softrasysUsername' in body ? String(body.softrasysUsername || '').trim() : login.username;
+  const password = body.softrasysPassword ? String(body.softrasysPassword) : login.password;
+  if (username !== login.username || password !== login.password) {
+    try { saveEnv({ SOFTRASYS_USERNAME: username, SOFTRASYS_PASSWORD: password }); } catch (e) { fail(400, e.message); }
     D.settings.softrasysLastError = '';
     resetCursor();
   }
@@ -1543,6 +1549,27 @@ route('POST', '/api/invoices/:id/void', ({ params, body }) => {
 
 // --- backup
 
+// Every 6 hours (and a minute after start): today's snapshot, a fresh latest copy, the uploads,
+// and a copy of all of it to BACKUP_COPY_DIR (the Google Drive folder) when one is set in .env.
+let backupStatus = null;
+function backupRound() {
+  try {
+    backupStatus = runBackups({ dataDir: DATA_DIR, copyDir: process.env.BACKUP_COPY_DIR || '', snapshot: (dest) => db.snapshot(dest) });
+    if (backupStatus.error) console.error('Off-site backup failed:', backupStatus.error);
+  } catch (error) {
+    backupStatus = { at: new Date().toISOString(), copied: false, copyDir: process.env.BACKUP_COPY_DIR || '', error: error.message };
+    console.error('Backup failed:', error.message);
+  }
+  return backupStatus;
+}
+if (process.env.BACKUP_DISABLED !== '1') {
+  setTimeout(backupRound, 60e3).unref();
+  setInterval(backupRound, 6 * 3600e3).unref();
+}
+
+route('GET', '/api/backup/status', () => backupStatus || { at: '', copyDir: process.env.BACKUP_COPY_DIR || '', copied: false, error: '' }, { admin: true });
+route('POST', '/api/backup/run', () => backupRound(), { admin: true });
+
 route('GET', '/api/backup', () => {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const fileName = `gorent-backup-${stamp}.sqlite`;
@@ -1703,7 +1730,19 @@ for (const rental of D.rentals) {
 }
 if (prepaidAdded || dueMoved) db.save();
 
-bindTracker({ db, data: D });
+// Older databases kept the SOFTRASYS login in the settings table: move it to .env and erase it from the database.
+if (D.settings.softrasysUsername || D.settings.softrasysPassword) {
+  if (!process.env.SOFTRASYS_PASSWORD && D.settings.softrasysPassword) {
+    saveEnv({ SOFTRASYS_USERNAME: D.settings.softrasysUsername || '', SOFTRASYS_PASSWORD: D.settings.softrasysPassword });
+    console.log('Moved the SOFTRASYS login from the database to .env');
+  }
+  delete D.settings.softrasysUsername;
+  delete D.settings.softrasysPassword;
+  db.save();
+  db.compact();
+}
+
+bindTracker({ db, data: D, login: softrasysLogin });
 if (process.env.SOFTRASYS_DISABLED !== '1') startTracker();
 
 server.listen(PORT, () => console.log(`GoRent back-office running on http://localhost:${PORT}  (data: ${DATA_DIR})`));

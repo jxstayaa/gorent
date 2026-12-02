@@ -41,8 +41,7 @@ export const DEFAULT_SETTINGS = {
   staff: [{ name: 'Hasan' }],
   fineTypes: ['Speeding', 'Red light', 'Parking', 'No seat belt', 'Phone while driving', 'Wrong way', 'Other'],
   softrasysEnabled: false,
-  softrasysUsername: '',
-  softrasysPassword: '',
+  // The SOFTRASYS login is not a setting: it lives in the .env file (see server/env.js).
   softrasysLastSync: '',
   softrasysLastError: '',
   softrasysMatched: 0,
@@ -76,6 +75,8 @@ const quotePath = (file) => path.resolve(file).replaceAll('\\', '/').replaceAll(
 function openDatabase(file) {
   const database = new DatabaseSync(file);
   database.exec('PRAGMA foreign_keys = ON');
+  // Deleted rows are overwritten, so erased data (such as an old password) cannot be read back from the file
+  database.exec('PRAGMA secure_delete = ON');
   database.exec('PRAGMA journal_mode = WAL');
   database.exec('PRAGMA busy_timeout = 5000');
   return database;
@@ -762,6 +763,12 @@ export function createDb(dir) {
       }
     },
     snapshot(dest) { snapshot(database, dest); },
+    /** Rewrite the file from scratch and empty the write-ahead log, so nothing deleted can be read back from disk. */
+    compact() {
+      database.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+      database.exec('VACUUM');
+      database.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    },
     restoreFile(bytes, session) {
       if (!Buffer.isBuffer(bytes) || bytes.length < 16) throw new BackupError('Not a valid backup file');
       const incoming = path.join(dir, 'backups', `restore-${crypto.randomUUID()}.sqlite`);

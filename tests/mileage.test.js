@@ -48,7 +48,7 @@ test('GPS mileage, rentals, garage, fuel and fines share one odometer history', 
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server/index.js'], {
     cwd: fileURLToPath(new URL('../', import.meta.url)),
     env: {
-      ...process.env, PORT: String(port), DATA_DIR: dir, ADMIN_PASSWORD: 'test-password-123',
+      ...process.env, PORT: String(port), DATA_DIR: dir, ENV_FILE: path.join(dir, '.env'), BACKUP_DISABLED: '1', ADMIN_PASSWORD: 'test-password-123',
       SOFTRASYS_BASE_URL: `http://127.0.0.1:${feedPort}/api`, SOFTRASYS_MIN_INTERVAL_MS: '1000', SOFTRASYS_DISABLED: '1',
     },
     windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
