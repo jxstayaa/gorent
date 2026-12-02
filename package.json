@@ -1,0 +1,30 @@
+{
+  "name": "gorent-backoffice",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "GoRent back-office: car rental company system: fleet, rentals, maintenance, invoices, expenses and profit.",
+  "scripts": {
+    "dev": "concurrently -k -n api,web \"node --disable-warning=ExperimentalWarning --watch server/index.js\" \"vite\"",
+    "build": "vite build",
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "seed": "node server/seed.js",
+    "test": "node --test shared/*.test.js tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@tesseract.js-data/ara": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "libphonenumber-js": "^1.13.15",
+    "tesseract.js": "^7.0.0"
+  },
+  "devDependencies": {
+    "@preact/preset-vite": "^2.9.4",
+    "@preact/signals": "^1.3.2",
+    "concurrently": "^9.1.2",
+    "preact": "^10.26.4",
+    "vite": "^6.2.0"
+  }
+}

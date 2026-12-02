@@ -1,0 +1,17 @@
+node_modules
+dist
+data
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+yarn.lock
+
+.npm-cache/
+
+.preview-data/
+
+# Vendor documentation and scratch dumps (not our code)
+*.pdf
+tmp-*.txt
