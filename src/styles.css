@@ -578,3 +578,81 @@ th.sorted .sort-ind { opacity: 1; }
   body.printing-staff .staff-report tr { break-inside: avoid; }
   body.printing-staff .staff-report a { color: inherit; text-decoration: none; }
 }
+
+/* ---------- dashboard (modern look, scoped to .dash) */
+.dash { --soft-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 14px rgba(16, 24, 40, .05); }
+.dash-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 22px; }
+.dash-head h1 { font-size: 26px; font-weight: 700; letter-spacing: -.02em; }
+.dash-head p { margin: 4px 0 0; }
+.btn.soft { background: #fff; border-color: var(--line); box-shadow: 0 1px 2px rgba(16, 24, 40, .05); }
+.dash-section { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; color: var(--ink-3); margin: 0 0 7px 2px; }
+
+.kpi-row { display: grid; gap: 10px; margin-bottom: 16px; }
+.kpi-row.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.kpi-row.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.kpi-tile { --tone: var(--gray); --tone-bg: var(--gray-bg); position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 3px; min-width: 0;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 11px 14px; box-shadow: var(--soft-shadow);
+  color: inherit; font-weight: 400; text-decoration: none !important; transition: transform .15s, box-shadow .15s, border-color .15s; }
+.kpi-tile::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--tone); opacity: .85; }
+.kpi-tile:hover { transform: translateY(-2px); border-color: #d6dbe3; box-shadow: 0 8px 24px rgba(16, 24, 40, .09); color: inherit; }
+.kpi-tile.green { --tone: var(--green); --tone-bg: var(--green-bg); }
+.kpi-tile.blue { --tone: var(--blue); --tone-bg: var(--blue-bg); }
+.kpi-tile.amber { --tone: var(--amber); --tone-bg: var(--amber-bg); }
+.kpi-tile.red { --tone: var(--red); --tone-bg: var(--red-bg); }
+.kpi-tile .kpi-top { display: flex; align-items: center; gap: 8px; }
+.kpi-tile .kpi-icon { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: var(--tone-bg); color: var(--tone); flex: none; }
+.kpi-tile .kpi-label { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.kpi-tile .kpi-value { font-size: 21px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1.2; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi-tile .kpi-value.pos { color: var(--green); }
+.kpi-tile .kpi-value.neg { color: var(--red); }
+.kpi-tile .kpi-sub { font-size: 11.5px; color: var(--ink-3); }
+.kpi-tile .kpi-meter { height: 4px; border-radius: 99px; background: var(--line-2); overflow: hidden; }
+.kpi-tile .kpi-meter span { display: block; height: 100%; border-radius: 99px; background: var(--tone); transition: width .4s; }
+
+.dash-grid { display: grid; gap: 14px; margin-bottom: 14px; }
+.dash-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--soft-shadow); padding: 16px 18px; min-width: 0; margin-bottom: 14px; }
+.dash-grid > .panel { margin-bottom: 0; }
+.panel.flush { padding: 0; overflow: hidden; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.panel.flush .panel-head { padding: 16px 18px 6px; margin: 0; }
+.panel-head h3 { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 650; }
+.panel-icon { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: var(--gray-bg); color: var(--ink-2); }
+.panel-head .count { font-size: 11.5px; font-weight: 650; color: var(--ink-2); background: var(--gray-bg); border-radius: 99px; padding: 1px 8px; }
+.panel-actions { font-size: 12.5px; display: flex; gap: 8px; align-items: center; }
+.panel-actions a { color: var(--ink-3); font-weight: 550; }
+.panel-actions a:hover { color: var(--primary); text-decoration: none; }
+.pill { font-size: 12.5px; font-weight: 700; padding: 3px 10px; border-radius: 99px; font-variant-numeric: tabular-nums; }
+.pill.red { background: var(--red-bg); color: var(--red); }
+
+.dash-list { list-style: none; margin: 0 -8px; padding: 0; }
+.dash-list li a { display: flex; align-items: center; gap: 12px; padding: 9px 8px; border-radius: 10px; color: inherit; text-decoration: none; font-weight: 400; }
+.dash-list li a:hover { background: #f6f7f9; color: inherit; }
+.dash-list li + li { border-top: 1px solid var(--line-2); }
+.dash-list .alerts { margin: 4px 0 0; }
+.plate-chip { display: inline-block; font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 12px; font-weight: 700; letter-spacing: .03em;
+  padding: 3px 7px; border-radius: 6px; background: #fff; border: 1px solid #d6dbe3; box-shadow: inset 0 -1px 0 #e5e7eb; color: var(--ink); white-space: nowrap; }
+.when-chip { font-size: 11.5px; font-weight: 600; color: var(--ink-2); background: var(--gray-bg); padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+.when-chip.today { background: var(--primary-soft); color: var(--primary); }
+.all-clear { display: flex; align-items: center; gap: 10px; color: var(--ink-3); font-size: 13px; padding: 14px 4px; }
+.panel.flush .all-clear { padding: 8px 18px 20px; }
+.all-clear span { width: 26px; height: 26px; border-radius: 99px; display: grid; place-items: center; background: var(--green-bg); color: var(--green); flex: none; }
+
+.dash-table td { padding: 11px 18px; border-bottom: 1px solid var(--line-2); }
+.dash-table th { padding: 10px 18px; background: transparent; font-size: 11px; }
+.dash-table tr.clickable:hover td { background: #f6f7f9; }
+.dash-table td.amount { font-weight: 700; white-space: nowrap; }
+
+@media (max-width: 1100px) {
+  .kpi-row.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dash-grid.three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 860px) {
+  .kpi-row.three, .dash-grid.three { grid-template-columns: 1fr; }
+  .dash-head h1 { font-size: 22px; }
+}
+@media (max-width: 520px) {
+  .kpi-row.four { grid-template-columns: 1fr 1fr; }
+  .kpi-tile .kpi-value { font-size: 18px; }
+  .kpi-tile { padding: 10px 12px; }
+}
