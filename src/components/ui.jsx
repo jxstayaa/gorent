@@ -109,11 +109,13 @@ export function PageHeader({ title, sub, children }) {
 }
 
 export function Card({ title, actions, children, class: cls = '', flush }) {
+  // "Payments (3)" shows the number as a small badge
+  const m = typeof title === 'string' && title.match(/^(.*\S)\s+\((\d+)\)$/);
   return (
     <section class={`card ${flush ? 'flush' : ''} ${cls}`}>
       {(title || actions) && (
         <header class="card-head">
-          <h3>{title}</h3>
+          <h3>{m ? <>{m[1]}<span class="count">{m[2]}</span></> : title}</h3>
           <div class="card-actions">{actions}</div>
         </header>
       )}
