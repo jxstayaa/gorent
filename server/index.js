@@ -13,7 +13,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { BackupError, createDb } from './db.js';
-import { rentalTotals, invoiceTotals, prepaidPlan, periodPrice, payableBalance, isBlocking, round2, bookingEnd, OPEN_RETURN, rentalSegments, carClash, currentOutMileage } from '../shared/calc.js';
+import { rentalTotals, invoiceTotals, payableBalance, isBlocking, round2, bookingEnd, OPEN_RETURN, rentalSegments, carClash, currentOutMileage } from '../shared/calc.js';
 import { validateAgencyFile } from '../shared/files.js';
 import { kmAt, rentalAt } from '../shared/tracker.js';
 import { staffMember, staffPayments, staffCollections, paymentTotals } from '../shared/staff.js';
@@ -108,8 +108,8 @@ const SCHEMAS = {
     required: ['name', 'phone'],
   },
   rentals: {
-    fields: ['carId', 'customerId', 'startDate', 'endDate', 'openEnded', 'prepaid', 'prepaidCount', 'prepaidUnit', 'prepaidAmount', 'rateMode', 'dailyRate', 'monthlyRate', 'discount', 'deposit', 'extras', 'kmLimitPerDay', 'extraKmRate', 'pickupLocation', 'returnLocation', 'additionalDriver', 'notes'],
-    numbers: ['prepaidCount', 'prepaidAmount', 'dailyRate', 'monthlyRate', 'discount', 'deposit', 'kmLimitPerDay', 'extraKmRate'],
+    fields: ['carId', 'customerId', 'startDate', 'endDate', 'openEnded', 'rateMode', 'dailyRate', 'monthlyRate', 'discount', 'deposit', 'extras', 'kmLimitPerDay', 'extraKmRate', 'pickupLocation', 'returnLocation', 'additionalDriver', 'notes'],
+    numbers: ['dailyRate', 'monthlyRate', 'discount', 'deposit', 'kmLimitPerDay', 'extraKmRate'],
     required: ['carId', 'customerId', 'startDate'],
   },
   invoices: {
@@ -127,15 +127,15 @@ const SCHEMAS = {
     numbers: ['amount', 'mileage'],
     required: ['date', 'category', 'amount'],
   },
-  fines: {
-    fields: ['carId', 'at', 'violation', 'amount', 'currency', 'reference', 'location', 'notes'],
-    numbers: ['amount'],
-    required: ['carId', 'at', 'amount'],
-  },
   damages: {
     fields: ['carId', 'at', 'description', 'amount', 'method', 'paidOn', 'notes', 'outside', 'payerName', 'payerPhone'],
     numbers: ['amount'],
     required: ['carId', 'at', 'description', 'amount', 'paidOn'],
+  },
+  employees: {
+    fields: ['name', 'phone', 'notes'],
+    numbers: [],
+    required: ['name'],
   },
   vendors: {
     fields: ['name', 'contact', 'phone', 'email', 'category', 'address', 'notes'],
@@ -226,12 +226,15 @@ function rentalDueDate(r) {
 }
 
 /** Create the rental's invoice, or refresh its lines (keeping payments) if it already has one. */
-function upsertRentalInvoice(r) {
+function upsertRentalInvoice(r, { dropLegacy = false } = {}) {
   let inv = r.invoiceId && find('invoices', r.invoiceId);
   const agreedDue = rentalDueDate(r);
   if (inv && inv.status !== 'void') {
     // The bill follows the rental: a changed customer or car moves the invoice with it.
-    Object.assign(inv, { customerId: r.customerId, carId: r.carId, items: rentalInvoiceItems(r), discount: +r.discount || 0, discountRate: null, updatedAt: now() });
+    // Lines named "Pre-paid · …" were written by the old pre-paid billing. On a returned rental they are part of
+    // what was billed (a flat pre-paid price), so they are kept. New invoices never get them.
+    const legacy = dropLegacy ? [] : (inv.items || []).filter(isLegacyPrepaidLine);
+    Object.assign(inv, { customerId: r.customerId, carId: r.carId, items: [...rentalInvoiceItems(r), ...legacy], discount: +r.discount || 0, discountRate: null, updatedAt: now() });
     if (agreedDue) inv.dueDate = agreedDue;
     return inv;
   }
@@ -251,82 +254,8 @@ function upsertRentalInvoice(r) {
   return inv;
 }
 
-/**
- * The pre-paid amount is money already received, so it is revenue now.
- * A reservation is invoiced for that amount only. Once the car is out, the invoice
- * is the rental bill or the pre-paid amount, whichever is higher, and the pre-payment is recorded.
- */
-function prepaidRecognized(r) {
-  const inv = r.invoiceId && find('invoices', r.invoiceId);
-  if (!inv || inv.status === 'void') return false;
-  const plan = prepaidPlan(r, inv.applyVat === false ? 0 : +inv.taxRate || 0, D.settings.graceHours);
-  if (!plan || plan.whole || !(plan.amount > 0.004)) return invoiceTotals(inv).total > 0.004;
-  const rate = inv.applyVat === false ? 0 : +inv.taxRate || 0;
-  const net = rate ? round2(plan.amount / (1 + rate / 100)) : round2(plan.amount);
-  const paid = (inv.payments || []).filter((p) => p.reference === 'Pre-paid').reduce((s, p) => s + (+p.amount || 0), 0);
-  return invoiceTotals(inv).taxable + 0.004 >= net && paid + 0.004 >= plan.amount;
-}
-
-function billPrepaid(r) {
-  if (!r?.prepaid || r.status === 'cancelled') return null;
-  const plan = prepaidPlan(r, D.settings.vatDefault === false ? 0 : +D.settings.taxRate || 0, D.settings.graceHours);
-  const figured = plan && !plan.whole && plan.amount > 0.004;
-  if (!figured && !(r.status === 'completed' || (r.status === 'active' && !r.openEnded))) return null;
-  const inv = upsertRentalInvoice(r);
-  if (figured && r.status === 'reserved') {
-    inv.items = [];
-    inv.discount = 0;
-    inv.discountRate = null;
-  }
-  if (figured) {
-    const rate = inv.applyVat === false ? 0 : +inv.taxRate || 0;
-    const net = rate ? round2(plan.amount / (1 + rate / 100)) : round2(plan.amount);
-    const taxable = invoiceTotals(inv).taxable;
-    if (taxable + 0.004 < net) inv.items.push({ description: `Pre-paid · ${r.number}`, qty: 1, unitPrice: round2(net - taxable) });
-  }
-  settlePrepaid(inv, r);
-  return inv;
-}
-
-/** One "Pre-paid" payment for the amount they actually handed over. Later top-ups keep their own reference. */
-function settlePrepaid(inv, r) {
-  const plan = prepaidPlan(r, inv.applyVat === false ? 0 : inv.taxRate, D.settings.graceHours);
-  if (!plan) return;
-  inv.payments ||= [];
-  if (!plan.whole) {
-    const autos = inv.payments.filter((p) => p.reference === 'Pre-paid');
-    const sum = round2(autos.reduce((s, p) => s + (+p.amount || 0), 0));
-    if (autos.length === 1 && Math.abs(sum - plan.amount) <= 0.004) return;
-    const kept = autos[0];
-    inv.payments = inv.payments.filter((p) => p.reference !== 'Pre-paid');
-    if (plan.amount > 0.004) {
-      inv.payments.push({
-        id: kept?.id || db.id(), date: kept?.date || today(), amount: plan.amount,
-        method: kept?.method || D.settings.paymentMethods?.[0] || 'Cash',
-        reference: 'Pre-paid', receivedBy: kept?.receivedBy || null, createdAt: kept?.createdAt || now(),
-        collectedBy: kept?.collectedBy || '', collectedAt: kept?.collectedAt || '', settledId: kept?.settledId || '',
-      });
-    }
-    return;
-  }
-  if (!(r.status === 'completed' || (r.status === 'active' && !r.openEnded))) return;
-  const due = invoiceTotals(inv).balance;
-  if (!(due > 0.004)) return;
-  inv.payments.push({
-    id: db.id(), date: today(), amount: due, method: D.settings.paymentMethods?.[0] || 'Cash',
-    reference: 'Pre-paid', receivedBy: null, createdAt: now(),
-  });
-}
-
-function prepaidPaymentOff(r) {
-  const inv = r.invoiceId && find('invoices', r.invoiceId);
-  if (!inv || inv.status === 'void') return false;
-  const plan = prepaidPlan(r, inv.applyVat === false ? 0 : +inv.taxRate || 0, D.settings.graceHours);
-  if (!plan || plan.whole || !(plan.amount > 0.004)) return false;
-  const autos = (inv.payments || []).filter((p) => p.reference === 'Pre-paid');
-  const sum = autos.reduce((s, p) => s + (+p.amount || 0), 0);
-  return autos.length !== 1 || Math.abs(sum - plan.amount) > 0.004;
-}
+/** A line the old pre-paid billing added to make the invoice reach the pre-paid amount. */
+const isLegacyPrepaidLine = (line) => String(line?.description || '').startsWith('Pre-paid · ');
 
 // ---------------------------------------------------------------- odometer history
 
@@ -345,8 +274,9 @@ function instant(value) {
  */
 function readOdometer(car, km, { at, source, refType, refId, note, user, force = false }) {
   if (!car || km === '' || km == null || !Number.isFinite(+km)) return;
-  recordReading(car, +km, { force });
-  db.logKm({ carId: car.id, at: instant(at), km: +km, source, refType, refId, note, createdBy: user?.name || null });
+  const when = instant(at);
+  recordReading(car, +km, { force, at: when });
+  db.logKm({ carId: car.id, at: when, km: +km, source, refType, refId, note, createdBy: user?.name || null });
 }
 
 const SOURCE_LABEL = {
@@ -387,24 +317,10 @@ function applyMaintenanceToCar(m, user) {
   if (m.nextServiceDate) car.nextServiceDate = m.nextServiceDate;
 }
 
-// ---------------------------------------------------------------- traffic fines
-
-/** Who had the car when the fine was issued, and the odometer at that moment. */
-function placeFine(fine) {
-  const rental = rentalAt(D.rentals, fine.carId, fine.at, rentalSegments);
-  fine.rentalId = rental?.id || null;
-  fine.customerId = rental?.customerId || null;
-  const odo = odometerAt(fine.carId, fine.at);
-  fine.km = odo.km;
-  fine.kmNote = odo.note;
-  if (!fine.location && odo.address) fine.location = odo.address;
-}
-
-const fineLabel = (fine) => `Traffic fine – ${fine.violation || 'violation'} on ${displayDate(fine.at)} ${String(fine.at).slice(11, 16)}${fine.reference ? ` (ref. ${fine.reference})` : ''}`;
+// ---------------------------------------------------------------- damage
 
 function refreshRentalBill(r) {
-  if (r.prepaid && r.status !== 'cancelled') billPrepaid(r);
-  else if (r.invoiceId) upsertRentalInvoice(r);
+  if (r.invoiceId && r.status !== 'cancelled') upsertRentalInvoice(r);
   attachDamagePayments(r);
 }
 
@@ -460,6 +376,7 @@ function ensureDamagePayment(inv, d) {
     payment = {
       id: db.id(), date: d.paidOn || today(), amount: round2(d.amount), method: d.method || 'Cash',
       reference: damageLabel(d), receivedBy: d.receivedBy || null, createdAt: now(),
+      collectedBy: d.collectedBy || '', collectedAt: d.collectedAt || '',
     };
     inv.payments.push(payment);
   } else {
@@ -467,6 +384,8 @@ function ensureDamagePayment(inv, d) {
     payment.amount = round2(d.amount);
     payment.method = d.method || payment.method;
     payment.reference = damageLabel(d);
+    // A closed employee account keeps the collector it was closed with
+    if (!payment.settledId) Object.assign(payment, { collectedBy: d.collectedBy || '', collectedAt: d.collectedAt || '' });
   }
   d.paymentId = payment.id;
 }
@@ -576,21 +495,9 @@ function applyDamage(d, user) {
   d.payerPhone = '';
   ensureDamageCharge(rental, d);
   rental.updatedAt = now();
+  // The cash is in hand now, so it is recorded now, even while the car is still out
+  if (!inv) upsertRentalInvoice(rental);
   refreshRentalBill(rental);
-}
-
-/** Take a fine off the customer's rental bill. */
-function unchargeFine(fine) {
-  const r = fine.rentalId && find('rentals', fine.rentalId);
-  if (r) {
-    r.extraCharges = (r.extraCharges || []).filter((c) => c.fineId !== fine.id);
-    refreshRentalBill(r);
-  }
-  fine.chargedAmount = null;
-}
-
-function paidExpense(fine) {
-  return fine.expenseId ? find('expenses', fine.expenseId) : null;
 }
 
 const SAFE_FILE = /^[\w-]+\.(pdf|jpg|png|webp)$/;
@@ -636,7 +543,7 @@ function saveAgencyFile(file) {
 function checkPaidBy(row, existing) {
   if (!('paidBy' in row)) return;
   row.paidBy = String(row.paidBy || '').trim();
-  if (row.paidBy && row.paidBy !== existing?.paidBy && !staffMember(D.settings, row.paidBy)) fail(400, `${row.paidBy} is not in the staff list (Settings → Extras & lists)`);
+  if (row.paidBy && row.paidBy !== existing?.paidBy && !staffMember(D, row.paidBy)) fail(400, `${row.paidBy} is not an employee (add them on the Employees page)`);
 }
 
 /**
@@ -655,6 +562,21 @@ function collectedFields(body, existing) {
 }
 
 const hooks = {
+  employees: {
+    validate(row, id) {
+      if (!('name' in row)) return;
+      row.name = String(row.name || '').trim();
+      if (!row.name) fail(400, 'Enter the employee’s name');
+      if (D.employees.some((e) => e.id !== id && e.name.toLowerCase() === row.name.toLowerCase())) fail(409, `${row.name} is already an employee`);
+    },
+    before(row, existing) {
+      // Records point at the name, so a name in use cannot be changed
+      if (existing && 'name' in row && row.name !== existing.name && employeeInUse(existing.name)) fail(400, `${existing.name} has payments recorded, so the name cannot be changed`);
+    },
+    canDelete(row) {
+      if (employeeInUse(row.name)) fail(400, `${row.name} has payments recorded, so they cannot be removed`);
+    },
+  },
   cars: {
     validate(row, id) {
       if (row.plate && D.cars.some((c) => c.id !== id && c.plate.toLowerCase() === row.plate.toLowerCase())) fail(409, `Plate ${row.plate} already exists`);
@@ -673,7 +595,6 @@ const hooks = {
     },
     canDelete(row) {
       if (D.rentals.some((r) => r.carId === row.id)) fail(400, 'Car has rental history – mark it out of service instead');
-      if ((D.fines || []).some((f) => f.carId === row.id)) fail(400, 'Car has traffic fines – mark it out of service instead');
       if ((D.damages || []).some((d) => d.carId === row.id)) fail(400, 'Car has damage payments – mark it out of service instead');
     },
     afterDelete: (row) => db.forgetCar(row.id),
@@ -698,23 +619,8 @@ const hooks = {
       if (existing && existing.status === 'active' && row.carId && row.carId !== existing.carId) fail(400, 'Return the car before switching vehicles');
       if (!('openEnded' in row) && existing) row.openEnded = !!existing.openEnded;
       else row.openEnded = !!row.openEnded;
-      if (!('prepaid' in row) && existing) row.prepaid = !!existing.prepaid;
-      else row.prepaid = !!row.prepaid;
-      if (!row.prepaid) {
-        row.prepaidCount = null;
-        row.prepaidUnit = null;
-        row.prepaidAmount = null;
-      } else {
-        const amount = 'prepaidAmount' in row ? row.prepaidAmount : existing?.prepaidAmount;
-        if (amount != null && amount < 0) fail(400, 'Pre-paid amount cannot be negative');
-        row.prepaidAmount = amount ?? null;
-        const count = 'prepaidCount' in row ? row.prepaidCount : existing?.prepaidCount;
-        if (count != null && !(Number.isInteger(count) && count > 0)) fail(400, 'Pre-paid period must be a whole number of 1 or more');
-        const unit = row.prepaidUnit ?? existing?.prepaidUnit;
-        if (unit && unit !== 'days' && unit !== 'months') fail(400, 'Pre-paid period must be in days or months');
-        row.prepaidCount = count ?? null;
-        row.prepaidUnit = count == null ? null : unit || ((row.rateMode || existing?.rateMode) === 'monthly' ? 'months' : 'days');
-      }
+      // "Pre-paid" is set when upfront money is recorded (Add pre-payment). The old period fields
+      // (prepaidCount / prepaidUnit / prepaidAmount) are no longer edited; older rentals keep what they hold.
       if (row.openEnded) {
         row.endDate = OPEN_RETURN;
       } else if (!row.endDate && !existing?.endDate) fail(400, 'Return date is required');
@@ -734,8 +640,7 @@ const hooks = {
       }
     },
     after(row) {
-      if (row.prepaid && row.status !== 'cancelled') billPrepaid(row);
-      else if (row.invoiceId) upsertRentalInvoice(row);
+      if (row.invoiceId && row.status !== 'cancelled') upsertRentalInvoice(row);
       syncCar(row.carId);
     },
     canDelete(row) {
@@ -800,40 +705,14 @@ const hooks = {
     },
     afterDelete(row) {
       db.unlogKm('expense', row.id);
-      for (const fine of D.fines || []) if (fine.expenseId === row.id) { fine.expenseId = null; fine.paidOn = ''; }
-    },
-  },
-  fines: {
-    before(row, existing) {
-      const merged = { ...existing, ...row };
-      mustFind('cars', merged.carId, 'Car');
-      if (Number.isNaN(new Date(merged.at).getTime()) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(merged.at))) fail(400, 'Enter the date and time of the offence');
-      if (!(merged.amount >= 0)) fail(400, 'Fine amount cannot be negative');
-      if (!existing || 'currency' in row) row.currency = row.currency === 'LBP' ? 'LBP' : 'USD';
-      if (existing && existing.chargedAmount != null && (row.carId && row.carId !== existing.carId || row.at && row.at !== existing.at)) {
-        fail(400, 'This fine is on the customer’s bill. Remove it from the bill before changing the car or the time.');
-      }
-      if (existing && existing.expenseId && 'amount' in row && +row.amount !== +existing.amount) fail(400, 'This fine is marked paid. Mark it unpaid before changing the amount.');
-    },
-    after(row, before) {
-      if (!before || before.carId !== row.carId || before.at !== row.at || row.km == null) placeFine(row);
-      if (before && row.chargedAmount != null && +before.amount !== +row.amount && row.currency === (before.currency || 'USD')) {
-        // Keep the customer's charge in line with the corrected ticket
-        const r = row.rentalId && find('rentals', row.rentalId);
-        const charge = r && (r.extraCharges || []).find((c) => c.fineId === row.id);
-        if (charge && +charge.amount === +row.chargedAmount) { charge.amount = +row.amount; row.chargedAmount = +row.amount; refreshRentalBill(r); }
-      }
-    },
-    afterDelete(row) {
-      if (row.chargedAmount != null) unchargeFine(row);
-      const exp = paidExpense(row);
-      if (exp) { D.expenses = D.expenses.filter((e) => e.id !== exp.id); db.unlogKm('expense', exp.id); }
     },
   },
   damages: {
-    before(row, existing) {
+    before(row, existing, body = {}) {
       const merged = { ...existing, ...row };
       mustFind('cars', merged.carId, 'Car');
+      // Which employee took the cash, and when (empty: paid at the office)
+      Object.assign(row, collectedFields(body, existing));
       if (Number.isNaN(new Date(merged.at).getTime()) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(merged.at))) fail(400, 'Enter when the damage happened');
       if (!(merged.amount > 0)) fail(400, 'Enter the money the customer paid');
       if (!String(merged.description || '').trim()) fail(400, 'Say what was damaged');
@@ -897,7 +776,7 @@ const hooks = {
   },
 };
 
-const ADMIN_ONLY = new Set(['users']);
+const ADMIN_ONLY = new Set(['users', 'employees']);
 
 // ---------------------------------------------------------------- routes
 
@@ -981,30 +860,17 @@ route('GET', '/api/bootstrap', ({ user }) => ({
   me: publicUser(user),
   settings: settingsView(),
   cars: D.cars, customers: D.customers.map(customerView), rentals: D.rentals, invoices: D.invoices,
-  maintenance: D.maintenance, expenses: D.expenses, vendors: D.vendors, payables: D.payables, staffSettlements: D.staffSettlements,
-  documents: D.documents.map(documentView), fines: D.fines, damages: D.damages,
+  maintenance: D.maintenance, expenses: D.expenses, vendors: D.vendors, payables: D.payables, employees: D.employees, staffSettlements: D.staffSettlements,
+  documents: D.documents.map(documentView), damages: D.damages,
   tracking: trackingView(), tracker: trackerStatus(user),
   users: D.users.map(publicUser),
 }));
 
-/** Staff who pay for the company out of the rental cash they hold. Only names. */
-function checkStaffList(list) {
-  if (!Array.isArray(list)) fail(400, 'Staff must be a list');
-  const out = list.map((p) => ({ name: String(p?.name || '').trim() }));
-  const names = new Set();
-  for (const p of out) {
-    if (!p.name) fail(400, 'Each staff member needs a name');
-    if (names.has(p.name.toLowerCase())) fail(400, `${p.name} is listed twice`);
-    names.add(p.name.toLowerCase());
-  }
-  // Records point at the name, so a name in use cannot disappear (or be renamed)
-  for (const old of D.settings.staff || []) {
-    if (out.some((p) => p.name === old.name)) continue;
-    const used = D.expenses.some((e) => e.paidBy === old.name) || D.maintenance.some((m) => m.paidBy === old.name) || D.documents.some((d) => d.paidBy === old.name)
-      || D.invoices.some((i) => (i.payments || []).some((p) => p.collectedBy === old.name)) || D.staffSettlements.some((st) => st.person === old.name);
-    if (used) fail(400, `${old.name} has expenses or payments recorded, so the name cannot be removed or changed`);
-  }
-  return out;
+/** An employee's name is on records (paid by, collected by, a closed account), so it cannot be changed or removed. */
+function employeeInUse(name) {
+  return D.expenses.some((e) => e.paidBy === name) || D.maintenance.some((m) => m.paidBy === name) || D.documents.some((d) => d.paidBy === name)
+    || D.invoices.some((i) => (i.payments || []).some((p) => p.collectedBy === name)) || (D.damages || []).some((d) => d.collectedBy === name)
+    || D.staffSettlements.some((st) => st.person === name);
 }
 
 route('PUT', '/api/settings', ({ body }) => {
@@ -1012,8 +878,7 @@ route('PUT', '/api/settings', ({ body }) => {
   if ('vatDefault' in body && typeof body.vatDefault !== 'boolean') fail(400, 'Default VAT selection must be true or false');
   if ('phoneCountry' in body && !getCountries().includes(body.phoneCountry)) fail(400, 'Select a valid default phone country');
   if ('softrasysEnabled' in body && typeof body.softrasysEnabled !== 'boolean') fail(400, 'Tracking on/off must be true or false');
-  const allowed = ['company', 'currency', 'taxRate', 'vatDefault', 'phoneCountry', 'graceHours', 'invoicePrefix', 'rentalPrefix', 'invoiceDueDays', 'invoiceFooter', 'contractTerms', 'carCategories', 'maintenanceTypes', 'expenseCategories', 'extrasCatalog', 'paymentMethods', 'fineTypes', 'softrasysEnabled', 'staff'];
-  if ('staff' in body) body.staff = checkStaffList(body.staff);
+  const allowed = ['company', 'currency', 'taxRate', 'vatDefault', 'phoneCountry', 'graceHours', 'invoicePrefix', 'rentalPrefix', 'invoiceDueDays', 'invoiceFooter', 'contractTerms', 'carCategories', 'maintenanceTypes', 'expenseCategories', 'extrasCatalog', 'paymentMethods', 'softrasysEnabled'];
   for (const k of allowed) if (k in body) D.settings[k] = body[k];
   for (const k of ['taxRate', 'graceHours', 'invoiceDueDays']) D.settings[k] = +D.settings[k] || 0;
   // An empty password field keeps the saved one. The login is written to .env, not the database.
@@ -1041,7 +906,7 @@ route('GET', '/api/cars/:id/mileage', ({ params, query }) => {
   return { rows: db.mileageRows(params.id, { from, to, limit: query.get('limit') || 500 }) };
 });
 
-/** Odometer and position of a car at a past moment (used for fines). */
+/** Odometer and position of a car at a past moment (used for damage). */
 route('GET', '/api/cars/:id/km-at', ({ params, query }) => {
   mustFind('cars', params.id, 'Car');
   const at = query.get('at');
@@ -1094,66 +959,6 @@ route('DELETE', '/api/tracking/link/:carId', ({ params, user }) => {
   return { tracking: trackingView(), tracker: trackerStatus(user) };
 }, { admin: true });
 
-// --- traffic fines
-
-/** Put the fine on the bill of the rental that had the car. */
-route('POST', '/api/fines/:id/charge', ({ params, body }) => {
-  const fine = mustFind('fines', params.id, 'Fine');
-  if (fine.chargedAmount != null) fail(400, 'This fine is already on the customer’s bill');
-  placeFine(fine);
-  const r = fine.rentalId && find('rentals', fine.rentalId);
-  if (!r) fail(400, 'The car was not out on a rental at that time, so there is no customer to charge');
-  const inv = r.invoiceId && find('invoices', r.invoiceId);
-  if (inv && inv.status === 'void') fail(400, `The invoice of ${r.number} is void`);
-  const sameCurrency = (fine.currency || 'USD') === (D.settings.currency || 'USD');
-  const amount = body.amount === '' || body.amount == null ? (sameCurrency ? +fine.amount : NaN) : round2(body.amount);
-  if (!Number.isFinite(amount) || amount < 0) fail(400, `Enter the amount to charge in ${D.settings.currency || 'USD'}`);
-  r.extraCharges = [...(r.extraCharges || []), { id: db.id(), description: fineLabel(fine), amount, fineId: fine.id }];
-  r.updatedAt = now();
-  fine.chargedAmount = amount;
-  fine.updatedAt = now();
-  // A returned rental already has its final bill, so it is updated now. A rental still out picks the charge up on return.
-  if (r.status === 'completed' && !r.invoiceId) upsertRentalInvoice(r);
-  refreshRentalBill(r);
-  db.save();
-  return { fine, rental: r, invoice: r.invoiceId ? find('invoices', r.invoiceId) : null };
-});
-
-route('POST', '/api/fines/:id/uncharge', ({ params }) => {
-  const fine = mustFind('fines', params.id, 'Fine');
-  if (fine.chargedAmount == null) fail(400, 'This fine is not on a customer’s bill');
-  unchargeFine(fine);
-  fine.updatedAt = now();
-  db.save();
-  return fine;
-});
-
-/** The company paid the authority. That payment is a car expense. */
-route('POST', '/api/fines/:id/pay', ({ params, body, user }) => {
-  const fine = mustFind('fines', params.id, 'Fine');
-  if (paidExpense(fine)) fail(400, 'This fine is already marked paid');
-  const date = body.date || today();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(400, 'Paid on must be a date');
-  const expense = {
-    id: db.id(), date, category: 'Traffic fines', carId: fine.carId, amount: +fine.amount || 0, currency: fine.currency || 'USD',
-    vendor: '', description: fineLabel(fine), paymentMethod: body.method || D.settings.paymentMethods?.[0] || 'Cash',
-    reference: fine.reference || '', mileage: null, createdAt: now(), createdBy: user.name,
-  };
-  D.expenses.push(expense);
-  Object.assign(fine, { expenseId: expense.id, paidOn: date, updatedAt: now() });
-  db.save();
-  return fine;
-});
-
-route('POST', '/api/fines/:id/unpay', ({ params }) => {
-  const fine = mustFind('fines', params.id, 'Fine');
-  const exp = paidExpense(fine);
-  if (exp) D.expenses = D.expenses.filter((e) => e.id !== exp.id);
-  Object.assign(fine, { expenseId: null, paidOn: '', updatedAt: now() });
-  db.save();
-  return fine;
-});
-
 // ID images remain on this server. Bootstrap carries metadata only.
 route('GET', '/api/customers/:id/id-document', ({ params }) => {
   const customer = mustFind('customers', params.id, 'Customer');
@@ -1192,7 +997,7 @@ route('POST', '/api/rentals/:id/checkout', ({ params, body, user }) => {
   });
   if (body.startDate) r.startDate = body.startDate;
   readOdometer(car, startMileage, { at: r.startDate, source: 'checkout', refType: 'rental', refId: r.id, note: `${r.number} · ${find('customers', r.customerId)?.name || ''}`.trim(), user });
-  if (r.prepaid) billPrepaid(r);
+  if (r.invoiceId) upsertRentalInvoice(r);
   syncCar(car.id);
   db.save();
   return r;
@@ -1209,16 +1014,16 @@ route('POST', '/api/rentals/:id/return', ({ params, body, user }) => {
   Object.assign(r, {
     status: 'completed', returnDate: body.returnDate, endMileage, fuelIn: body.fuelIn || '',
     conditionIn: body.conditionIn || '', damageNotes: body.damageNotes || '',
-    // Traffic fines already put on this rental stay on it
+    // Damage already paid on this rental stays on it
     extraCharges: [
-      ...(r.extraCharges || []).filter((c) => c.fineId || c.damageId),
-      ...(body.extraCharges || []).filter((c) => +c.amount && !c.fineId && !c.damageId).map((c) => ({ description: String(c.description || 'Extra charge'), amount: +c.amount })),
+      ...(r.extraCharges || []).filter((c) => c.damageId),
+      ...(body.extraCharges || []).filter((c) => +c.amount && !c.damageId).map((c) => ({ description: String(c.description || 'Extra charge'), amount: +c.amount })),
     ],
     depositRefunded: !!body.depositRefunded, returnedAt: now(), returnedBy: user.name,
   });
   const car = find('cars', r.carId);
   readOdometer(car, endMileage, { at: r.returnDate, source: 'return', refType: 'rental', refId: r.id, note: `${r.number} · ${find('customers', r.customerId)?.name || ''}`.trim(), user });
-  const invoice = r.prepaid ? billPrepaid(r) : upsertRentalInvoice(r);
+  const invoice = upsertRentalInvoice(r);
   attachDamagePayments(r);
   syncCar(r.carId);
   db.save();
@@ -1246,8 +1051,7 @@ route('POST', '/api/rentals/:id/reopen', ({ params }) => {
     status: 'active', returnDate: null, endMileage: null, fuelIn: '', conditionIn: '', damageNotes: '',
     depositRefunded: false, returnedAt: null, returnedBy: null, updatedAt: now(),
   });
-  if (r.prepaid) billPrepaid(r);
-  else if (r.invoiceId) upsertRentalInvoice(r);
+  if (r.invoiceId) upsertRentalInvoice(r);
   syncCar(car.id);
   db.save();
   return r;
@@ -1285,8 +1089,7 @@ route('POST', '/api/rentals/:id/switch', ({ params, body, user }) => {
   readOdometer(fromCar, fromMileage, { at, source: 'switch_in', refType: 'rental', refId: r.id, note: `${r.number} · switched to ${to.plate}`, user });
   readOdometer(to, toMileage, { at, source: 'switch_out', refType: 'rental', refId: r.id, note: `${r.number} · ${who}`.trim(), user });
   if (r.invoiceId) {
-    if (r.prepaid) billPrepaid(r);
-    else upsertRentalInvoice(r);
+    upsertRentalInvoice(r);
     const inv = find('invoices', r.invoiceId);
     if (inv && inv.status !== 'void') inv.carId = to.id;
   }
@@ -1309,27 +1112,23 @@ route('POST', '/api/rentals/:id/cancel', ({ params, body }) => {
   return r;
 });
 
-/** Customer pays in advance for more days or months. The money goes on the rental's invoice. */
+/**
+ * Customer pays money in advance (at pick-up or while the car is out). It is a dollar amount only, recorded as a
+ * payment on the rental's invoice; it is never turned into days. Whatever is left is settled at the return.
+ */
 route('POST', '/api/rentals/:id/prepay', ({ params, body, user }) => {
   const r = mustFind('rentals', params.id, 'Rental');
   if (!isBlocking(r)) fail(400, 'Only reserved or active rentals can take a pre-payment');
   const collected = collectedFields(body); // checked before anything changes
-  const count = Number(body.count);
-  if (!Number.isInteger(count) || count < 1) fail(400, 'Enter how many days or months were paid');
-  const unit = body.unit === 'months' ? 'months' : body.unit === 'days' ? 'days' : fail(400, 'Choose days or months');
+  const amount = round2(body.amount);
+  if (!(amount > 0)) fail(400, 'Enter the amount paid');
   const inv = upsertRentalInvoice(r);
-  const amount = body.amount === '' || body.amount == null
-    ? periodPrice(r, inv.applyVat === false ? 0 : inv.taxRate, count, unit)
-    : round2(body.amount);
-  if (!(amount > 0)) fail(400, 'Amount must be positive');
-  const plan = prepaidPlan(r);
-  const first = !plan || plan.whole;
-  if (first) Object.assign(r, { prepaid: true, prepaidCount: count, prepaidUnit: unit, prepaidAmount: amount, updatedAt: now() });
-  const label = `${count} ${unit === 'months' ? 'month' : 'day'}${count === 1 ? '' : 's'}`;
+  const first = !(inv.payments || []).length;
+  if (!r.prepaid) Object.assign(r, { prepaid: true, updatedAt: now() });
   inv.payments ||= [];
   inv.payments.push({
     id: db.id(), date: body.date || today(), amount, method: body.method || D.settings.paymentMethods?.[0] || 'Cash',
-    reference: first ? 'Pre-paid' : `Pre-payment · ${label}`, receivedBy: user.name, createdAt: now(), ...collected,
+    reference: first ? 'Pre-paid' : 'Pre-payment', receivedBy: user.name, createdAt: now(), ...collected,
   });
   db.save();
   return { rental: r, invoice: inv };
@@ -1410,7 +1209,7 @@ route('DELETE', '/api/customers/:id/account-payment/:pid', ({ params }) => {
  */
 route('POST', '/api/staff/:name/close', ({ params, body, user }) => {
   const name = params.name;
-  if (!staffMember(D.settings, name)) fail(404, `${name} is not in the staff list`);
+  if (!staffMember(D, name)) fail(404, `${name} is not an employee`);
   const paid = staffPayments(name, D).paid.filter((r) => !r.settledId);
   const collected = staffCollections(name, D).filter((r) => !r.settledId);
   if (!paid.length && !collected.length) fail(400, `Nothing open for ${name}: nothing to close`);
@@ -1714,10 +1513,15 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// The old pre-paid billing raised a rental's invoice to the pre-paid amount with a "Pre-paid · …" line.
+// For a rental that is still reserved or out, the bill is now the days × the rate, so its invoice lines are
+// rebuilt from the rental. Payments are never touched. Returned rentals keep their invoice as billed.
 let prepaidAdded = false;
 for (const rental of D.rentals) {
-  if (!rental.prepaid || rental.status === 'cancelled' || (prepaidRecognized(rental) && !prepaidPaymentOff(rental))) continue;
-  billPrepaid(rental);
+  if (!isBlocking(rental) || !rental.invoiceId) continue;
+  const inv = find('invoices', rental.invoiceId);
+  if (!inv || inv.status === 'void' || !(inv.items || []).some(isLegacyPrepaidLine)) continue;
+  upsertRentalInvoice(rental, { dropLegacy: true });
   prepaidAdded = true;
 }
 let dueMoved = false;

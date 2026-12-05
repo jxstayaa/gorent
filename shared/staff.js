@@ -4,8 +4,8 @@
 import { round2 } from './calc.js';
 import { agencyExpenses } from './reporting.js';
 
-/** The staff member called `name` in the settings, if any. */
-export const staffMember = (settings, name) => (settings?.staff || []).find((p) => p.name === name) || null;
+/** The employee called `name`, if any. `data` holds the employees list. */
+export const staffMember = (data, name) => (data?.employees || []).find((p) => p.name === name) || null;
 
 /**
  * Everything marked "Paid by <name>", oldest first.

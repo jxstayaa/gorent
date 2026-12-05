@@ -200,8 +200,8 @@ export function InvoiceDetail({ id }) {
               {inv.payments.map((p) => (
                 <li>
                   <div><strong>{money(p.amount)}</strong> · {p.method}<div class="muted sm">{fmtDate(p.date)}{p.reference && ` · ${p.reference}`}{p.receivedBy && ` · ${p.receivedBy}`}</div>
-                    {p.collectedBy && <div class="sm"><Link href={`/staff/${encodeURIComponent(p.collectedBy)}`}>{collectedLabel(p)}</Link></div>}</div>
-                  {(!!settings.value.staff?.length || p.collectedBy) && <button class="btn sm ghost" onClick={() => setModal({ collector: p })} title="Who collected this money, and when">{p.collectedBy ? 'Change' : 'Collected by…'}</button>}
+                    {p.collectedBy && <div class="sm"><Link href={`/employees/${encodeURIComponent(p.collectedBy)}`}>{collectedLabel(p)}</Link></div>}</div>
+                  {(!!data.value.employees?.length || p.collectedBy) && <button class="btn sm ghost" onClick={() => setModal({ collector: p })} title="Who collected this money, and when">{p.collectedBy ? 'Change' : 'Collected by…'}</button>}
                   {isAdmin.value && <button class="icon-btn" onClick={() => delPayment(p)} aria-label="Remove payment">✕</button>}
                 </li>
               ))}

@@ -12,12 +12,12 @@ const lbp = (n) => moneyAmount(n, 'LBP');
 const RATE_NOTE = `L.L converted at ${num(LBP_PER_USD)} L.L = 1 US$`;
 /** One cost: L.L stays in L.L; when merged, its US$ value is shown beside it. */
 const costOf = (amount, currency, merged) => (currency === 'LBP' ? `${lbp(amount)}${merged ? ` (≈ ${money(toUsd(amount, 'LBP'))})` : ''}` : money(amount));
-/** The rental an invoice belongs to (null for damage paid by an outsider, fines or invoices made by hand). */
+/** The rental an invoice belongs to (null for damage paid by an outsider or invoices made by hand). */
 const rentalOfInvoice = (data, inv) => (data.rentals || []).find((r) => r.invoiceId === inv.id || (inv.rentalId && r.id === inv.rentalId)) || null;
 /** What an invoice is for, in a few words. */
 function invoiceFor(data, inv) {
   const r = rentalOfInvoice(data, inv);
-  if (!r) return { r: null, text: 'Not a rental (damage, fine or added by hand)' };
+  if (!r) return { r: null, text: 'Not a rental (damage or added by hand)' };
   const from = fmtDate(r.startDate);
   const to = r.status === 'completed' ? fmtDate(r.returnDate) : r.openEnded ? 'open' : fmtDate(r.endDate);
   if (r.status === 'reserved') return { r, text: `Reservation, car goes out ${from}. Paid in advance; counts as revenue from that date`, reserved: true };

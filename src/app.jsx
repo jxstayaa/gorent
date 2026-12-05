@@ -16,9 +16,9 @@ import { Reports } from './pages/Reports.jsx';
 import { Settings } from './pages/Settings.jsx';
 import { Agency } from './pages/Agency.jsx';
 import { Vendors } from './pages/Vendors.jsx';
-import { Fines } from './pages/Fines.jsx';
 import { Damages } from './pages/Damages.jsx';
 import { StaffPage } from './pages/Staff.jsx';
+import { Employees } from './pages/Employees.jsx';
 
 const I = {
   dash: 'M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z',
@@ -33,7 +33,6 @@ const I = {
   cog: 'M10.3 4.3c.4-1.8 3-1.8 3.4 0a1.7 1.7 0 0 0 2.6 1.1c1.5-.9 3.3.8 2.4 2.4a1.7 1.7 0 0 0 1 2.5c1.8.5 1.8 3 0 3.5a1.7 1.7 0 0 0-1 2.5c.9 1.6-.9 3.4-2.4 2.4a1.7 1.7 0 0 0-2.6 1.1c-.4 1.8-3 1.8-3.4 0a1.7 1.7 0 0 0-2.6-1.1c-1.5.9-3.3-.8-2.4-2.4a1.7 1.7 0 0 0-1-2.5c-1.8-.5-1.8-3 0-3.5a1.7 1.7 0 0 0 1-2.5c-.9-1.6.9-3.4 2.4-2.4a1.7 1.7 0 0 0 2.6-1.1zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
   shop: 'M3 9l1.2-4.2A1 1 0 0 1 5.2 4h13.6a1 1 0 0 1 1 0.8L21 9M3 9h18v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9zm5 4h8',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z',
-  ticket: 'M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4V6zm6 0v12',
   dent: 'M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h16.9a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
 };
 const Icon = ({ d }) => <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d={d} /></svg>;
@@ -42,7 +41,6 @@ function Sidebar({ open, onNavigate }) {
   const [pw, setPw] = useState(false);
   const d = data.value;
   const overdue = d.rentals.filter(isOverdue).length;
-  const finesOpen = (d.fines || []).filter((f) => !f.paidOn).length;
   const papersDue = (d.documents || []).filter((doc) => { const n = daysUntil(doc.expiresOn); return n != null && n <= 30; }).length;
   const groups = [
     ['Desk', [
@@ -54,14 +52,13 @@ function Sidebar({ open, onNavigate }) {
       ['/cars', 'Fleet', I.car],
       ['/customers', 'Customers', I.users],
       ['/maintenance', 'Maintenance', I.wrench],
-      ['/fines', 'Traffic fines', I.ticket, finesOpen ? { n: finesOpen, tone: '' } : null],
       ['/damages', 'Damage', I.dent],
     ]],
     ['Money', [
       ['/invoices', 'Invoices', I.doc],
       ['/expenses', 'Expenses', I.cash],
       ['/vendors', 'Vendors', I.shop],
-      ...(settings.value.staff || []).map((p) => [`/staff/${encodeURIComponent(p.name)}`, p.name, I.users]),
+      ['/employees', 'Employees', I.users],
       ['/reports', 'Reports', I.chart],
     ]],
     ['Office', [
@@ -145,9 +142,9 @@ function Router() {
     case 'reports': return <Reports />;
     case 'agency': return <Agency />;
     case 'vendors': return <Vendors />;
-    case 'fines': return <Fines />;
     case 'damages': return <Damages />;
-    case 'staff': return <StaffPage name={decodeURIComponent(id || '')} />;
+    case 'employees':
+    case 'staff': return id ? <StaffPage name={decodeURIComponent(id)} /> : <Employees />;
     case 'settings': return isAdmin.value ? <Settings /> : <p>Admins only.</p>;
     default: return <div class="empty">Page not found. <a href="#/">Go to dashboard</a></div>;
   }
@@ -161,12 +158,12 @@ export function App() {
     if (token.value && !data.value) reload().catch((e) => setError(e.message));
   }, [token.value]);
 
-  // Live mileage and positions: the server polls SOFTRASYS once a minute, so the screen follows at the same pace
+  // Live mileage and positions: the server polls SOFTRASYS every 2 minutes, so the screen follows at the same pace
   const tracked = !!data.value?.tracker?.enabled;
   useEffect(() => {
     if (!token.value || !tracked) return;
     const tick = () => { if (document.visibilityState === 'visible') refreshTracking().catch(() => {}); };
-    const timer = setInterval(tick, 60_000);
+    const timer = setInterval(tick, 120_000);
     document.addEventListener('visibilitychange', tick);
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
   }, [token.value, tracked]);

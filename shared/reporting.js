@@ -66,7 +66,7 @@ export function rentalEarnings(r, graceHours = 1, now = new Date()) {
  * Revenue earned between `from` and `to` (YYYY-MM-DD, either may be empty), net of VAT.
  * Rentals count the rent earned in the period (see rentalEarnings), not the invoice: a pre-payment for
  * next month counts next month, a reservation deposit counts once the car is out.
- * Other invoices (damage, fines, manual) count on their invoice date, as do lines added by hand to a rental invoice.
+ * Other invoices (damage, manual) count on their invoice date, as do lines added by hand to a rental invoice.
  * Rows: { carId, customerId, rentalId, invoiceId, amount, days }.
  */
 export function earnedRevenue(data, from, to, now = new Date()) {

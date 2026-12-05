@@ -48,6 +48,7 @@ test('an account customer pays on account and the money lands on his rentals, ol
   });
   let { api } = server;
 
+  await api('POST', '/api/employees', { name: 'Hasan' });
   const elie = await api('POST', '/api/customers', { name: 'Elie', phone: '71 123 456', phoneCountry: 'LB', account: true });
   assert.equal(elie.account, true);
   const other = await api('POST', '/api/customers', { name: 'Walk-in', phone: '71 654 321', phoneCountry: 'LB' });

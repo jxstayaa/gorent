@@ -13,7 +13,7 @@ import { TRACKER_SETTINGS } from './db.js';
 
 const BASE = (process.env.SOFTRASYS_BASE_URL || 'https://eyemanager.softrasys.com/api').replace(/\/+$/, '');
 const ENDPOINTS = { secure: `${BASE}/LogGetTopGpsInfoSecure`, plain: `${BASE}/LogGetTopGpsInfo` };
-export const MIN_INTERVAL_MS = Math.max(1000, +process.env.SOFTRASYS_MIN_INTERVAL_MS || 60_000);
+export const MIN_INTERVAL_MS = Math.max(1000, +process.env.SOFTRASYS_MIN_INTERVAL_MS || 120_000); // every 2 minutes (manual minimum is 60 s)
 const TOP_RECORDS = 2000;
 
 class FeedError extends Error {}
@@ -141,7 +141,7 @@ export async function syncTracker({ manual = false } = {}) {
   const wait = lastCall + MIN_INTERVAL_MS - Date.now();
   if (wait > 0) {
     if (manual) {
-      const error = new Error(`SOFTRASYS allows one call a minute. Try again in ${Math.ceil(wait / 1000)} s.`);
+      const error = new Error(`GPS is checked once every 2 minutes. Try again in ${Math.ceil(wait / 1000)} s.`);
       error.status = 429;
       throw error;
     }
@@ -206,8 +206,10 @@ export function startTracker() {
 /**
  * Someone read the odometer (pick-up, return, garage…). Re-base the tracker on that number
  * so GPS distance is counted from it. Returns the odometer the car now stands at.
+ * A reading taken before the GPS's latest position is history: the GPS has counted the
+ * distance since, so re-basing on it would throw that distance away (e.g. a return entered late).
  */
-export function recordReading(car, km, { force = false } = {}) {
+export function recordReading(car, km, { force = false, at = null } = {}) {
   const { db } = ctx;
   const state = db.tracking.get(car.id);
   const value = +km;
@@ -216,6 +218,7 @@ export function recordReading(car, km, { force = false } = {}) {
     if (force || value > (+car.mileage || 0)) car.mileage = value;
     return car.mileage;
   }
+  if (!force && at && state.at && new Date(at) < new Date(state.at)) return car.mileage;
   car.mileage = calibrate(state, value, { force });
   db.touchTracking(car.id);
   return car.mileage;

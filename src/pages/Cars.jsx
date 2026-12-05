@@ -3,11 +3,10 @@ import { api } from '../api.js';
 import { data, byId, act, settings, isAdmin } from '../store.js';
 import { PageHeader, Card, Badge, Tabs, Search, Empty, FormModal, Field, Select, useForm, RowLink, Stat, Link, go, DateRange, DateInput } from '../components/ui.jsx';
 import { money, moneyAmount, num, fmtDate, fmtDateTime, matches, sortBy, carLabel } from '../util.js';
-import { amountLeft, carAlerts, carFinancials, invTotals, nextPaymentWhen, rentPrepaid } from '../finance.js';
+import { carAlerts, carFinancials, invTotals, rentAccount } from '../finance.js';
 import { RentalForm } from './Rentals.jsx';
 import { MaintenanceForm } from './Maintenance.jsx';
 import { ExpenseForm } from './Expenses.jsx';
-import { FineForm, FineTable } from './Fines.jsx';
 import { DamageForm, DamageTable } from './Damages.jsx';
 import { LiveStatus, MileageHistory, OdometerForm, trackOf, unrentedMove, ago } from '../components/Live.jsx';
 
@@ -129,7 +128,6 @@ export function CarDetail({ id }) {
   const [expItem, setExpItem] = useState(null);
   const [tab, setTab] = useState('rentals');
   const [range, setRange] = useState(['', '']);
-  const [fineItem, setFineItem] = useState(null);
   const [damageItem, setDamageItem] = useState(null);
   if (!car) return <Empty>Car not found. <Link href="/cars">Back to fleet</Link></Empty>;
 
@@ -139,7 +137,6 @@ export function CarDetail({ id }) {
   const maint = sortBy(d.maintenance.filter((m) => m.carId === id), (m) => m.date, -1);
   const exps = sortBy(d.expenses.filter((e) => e.carId === id), (e) => e.date, -1);
   const invs = sortBy(d.invoices.filter((i) => i.carId === id), (i) => i.date, -1);
-  const fines = sortBy((d.fines || []).filter((x) => x.carId === id), (x) => x.at, -1);
   const damages = sortBy((d.damages || []).filter((x) => x.carId === id), (x) => x.at, -1);
   const current = rentals.find((r) => r.status === 'active');
   const track = trackOf(id);
@@ -157,7 +154,6 @@ export function CarDetail({ id }) {
         {car.status !== 'out_of_service' && <button class="btn primary" onClick={() => setModal('rental')}>+ New rental</button>}
         <button class="btn" onClick={() => setModal('maint')}>+ Maintenance</button>
         <button class="btn" onClick={() => setModal('expense')}>+ Expense</button>
-        <button class="btn" onClick={() => setFineItem({})}>+ Fine</button>
         <button class="btn" onClick={() => setDamageItem({})}>+ Damage</button>
         <button class="btn" onClick={() => setModal('odometer')}>Record odometer</button>
         <button class="btn" onClick={() => setModal('edit')}>Edit</button>
@@ -200,7 +196,6 @@ export function CarDetail({ id }) {
             { value: 'exp', label: 'Expenses', count: exps.length },
             { value: 'inv', label: 'Invoices', count: invs.length },
             { value: 'km', label: 'Mileage' },
-            { value: 'fines', label: 'Fines', count: fines.length },
             { value: 'damages', label: 'Damage', count: damages.length },
           ]} /></div>
           {tab === 'rentals' && <RentalTable rows={rentals} hideCar />}
@@ -236,7 +231,6 @@ export function CarDetail({ id }) {
           </table></div> : <Empty />)}
           {tab === 'inv' && <InvoiceMiniTable rows={invs} />}
           {tab === 'km' && <MileageHistory car={car} />}
-          {tab === 'fines' && <FineTable rows={fines} hideCar onEdit={setFineItem} />}
           {tab === 'damages' && <DamageTable rows={damages} hideCar onEdit={setDamageItem} />}
         </Card>
       </div>
@@ -248,7 +242,6 @@ export function CarDetail({ id }) {
       {modal === 'expense' && <ExpenseForm preset={{ carId: id }} onClose={() => setModal(null)} />}
       {expItem && <ExpenseForm item={expItem} onClose={() => setExpItem(null)} />}
       {modal === 'odometer' && <OdometerForm car={car} onClose={() => setModal(null)} />}
-      {fineItem && <FineForm item={fineItem.id ? fineItem : null} preset={{ carId: id }} onClose={() => setFineItem(null)} />}
       {damageItem && <DamageForm item={damageItem.id ? damageItem : null} preset={{ carId: id }} onClose={() => setDamageItem(null)} />}
     </>
   );
@@ -258,7 +251,7 @@ export function RentalTable({ rows, hideCar, hideCustomer }) {
   if (!rows.length) return <Empty>No rentals.</Empty>;
   return (
     <div class="table-wrap"><table>
-      <thead><tr><th>#</th>{!hideCar && <th>Car</th>}{!hideCustomer && <th>Customer</th>}<th>Pick-up</th><th>Return</th><th>Billing</th><th>Next payment</th><th>Status</th></tr></thead>
+      <thead><tr><th>#</th>{!hideCar && <th>Car</th>}{!hideCustomer && <th>Customer</th>}<th>Pick-up</th><th>Return</th><th>Billing</th><th class="r">Balance</th><th>Status</th></tr></thead>
       <tbody>
         {rows.map((r) => (
           <RowLink href={`/rentals/${r.id}`}>
@@ -268,7 +261,7 @@ export function RentalTable({ rows, hideCar, hideCustomer }) {
             <td>{fmtDate(r.startDate)}</td>
             <td>{r.openEnded && r.status !== 'completed' ? 'Open' : fmtDate(r.returnDate || r.endDate)}</td>
             <td>{r.rateMode === 'monthly' ? `${money(r.monthlyRate)} / mo` : `${money(r.dailyRate)} / day`}</td>
-            <td><NextPayment r={r} /></td>
+            <td class="r"><RentalBalance r={r} /></td>
             <td><RentalBadge r={r} /></td>
           </RowLink>
         ))}
@@ -277,15 +270,12 @@ export function RentalTable({ rows, hideCar, hideCustomer }) {
   );
 }
 
-/** Next payment of a pre-paid rental that is reserved or out; a dash otherwise. */
-function NextPayment({ r }) {
-  const p = r.prepaid && (r.status === 'reserved' || r.status === 'active') ? rentPrepaid(r) : null;
-  if (!p) return <span class="muted">—</span>;
-  const left = amountLeft(r, p);
-  if (p.whole || left <= 0.004) return <span class="muted sm">Paid in full</span>;
-  const when = nextPaymentWhen(r, p);
-  const late = new Date(when) < new Date();
-  return <span class={late ? 'neg' : ''}>{fmtDate(when)} · {money(left)}{late && <div class="sm">late</div>}</span>;
+/** What the customer still owes on a rental (Total − Paid, never below zero). */
+function RentalBalance({ r }) {
+  if (r.status === 'cancelled') return <span class="muted">—</span>;
+  const a = rentAccount(r);
+  if (a.balance <= 0.004) return <span class="muted sm">{a.total > 0 ? 'Paid' : '—'}</span>;
+  return <span class="neg">{money(a.balance)}</span>;
 }
 
 export function RentalBadge({ r }) {

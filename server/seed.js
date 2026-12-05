@@ -103,7 +103,7 @@ for (const [c, type, d, status, cost, vendor] of maint) {
 const exps = [
   ['Insurance', 2400, -160, null], ['Registration', 350, -150, 2], ['Rent', 1500, -150], ['Rent', 1500, -120], ['Rent', 1500, -90], ['Rent', 1500, -60], ['Rent', 1500, -30], ['Rent', 1500, -1],
   ['Salaries', 3200, -150], ['Salaries', 3200, -120], ['Salaries', 3200, -90], ['Salaries', 3200, -60], ['Salaries', 3200, -30], ['Salaries', 3200, -1],
-  ['Cleaning', 120, -50, 0], ['Fuel', 60, -33, 5], ['Traffic fines', 90, -20, 4], ['Marketing', 400, -15], ['Utilities', 180, -5], ['Parking', 40, -3, 1],
+  ['Cleaning', 120, -50, 0], ['Fuel', 60, -33, 5], ['Marketing', 400, -15], ['Utilities', 180, -5], ['Parking', 40, -3, 1],
 ];
 for (const [category, amount, d, c] of exps) {
   await call('POST', '/api/expenses', { category, amount, date: date(d), carId: c == null ? '' : cars[c].id, description: category, paymentMethod: 'Bank transfer' });

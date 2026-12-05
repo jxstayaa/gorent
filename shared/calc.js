@@ -110,71 +110,24 @@ export function rentalTotals(r, taxRate = 0, graceHours = 1) {
   return { days, months, rateMode, base, extras, driven, extraKm, kmCharge, charges, discount, subtotal, taxRate: num(taxRate), tax, total: round2(subtotal + tax) };
 }
 
-/** Move a local "YYYY-MM-DDTHH:mm" datetime by a number of days. */
-function shiftDays(local, days) {
-  const d = new Date(local);
-  d.setDate(d.getDate() + days);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
 /**
- * Pre-payment of a rental: what the customer paid, until when it covers, and the next payment.
- * A month is 30 days, the same as rentalMonths.
- * - amount: the money pre-paid (entered, or the period × rate when left empty)
- * - paid: everything paid so far on the rental's invoice; the paid-until date follows it,
- *   so recording a payment moves the next payment forward
- * - whole: no period and no amount entered = the whole rental is pre-paid
- * Returns null when the rental is not pre-paid.
+ * Money summary of a rental: Total, Paid and Balance.
+ * - Fixed return date: Total = the booked (or, once back, the actual) days × the rate.
+ * - Open return: Total = the days since pick-up × the rate, counted up to today.
+ * - Once the car is back, Total is what its invoice billed (staff may have changed the invoice by hand).
+ * - Paid = every payment recorded on the rental's invoice. Upfront ("pre-paid") money is one of those payments,
+ *   so it is counted once. A pre-paid amount is money only: it is never turned into days.
+ * - Balance = Total − Paid, never below zero.
  */
-/** Price of one rented day (rate + per-day extras, with VAT). A month is 30 days. */
-export function dayPrice(r, taxRate = 0) {
-  return ((r.rateMode === 'monthly' ? num(r.monthlyRate) / 30 : num(r.dailyRate))
-    + (r.extras || []).reduce((s, e) => s + (e.perDay ? num(e.price) : 0), 0)) * (1 + num(taxRate) / 100);
-}
-
-/** Price of a period of `count` days or months. */
-export const periodPrice = (r, taxRate, count, unit) => round2(dayPrice(r, taxRate) * Math.floor(num(count)) * (unit === 'months' ? 30 : 1));
-
-/**
- * `paid` is everything paid on the rental's invoice; `recorded` is the part of it that is the
- * first pre-payment (reference "Pre-paid"), so a first pre-payment not yet on the invoice still counts.
- * After the pre-paid time, the next payment is one month for per-month billing, one day for per-day billing.
- */
-export function prepaidPlan(r, taxRate = 0, graceHours = 1, paid = 0, recorded = 0) {
-  if (!r?.prepaid) return null;
-  const count = Math.floor(num(r.prepaidCount));
-  const unit = r.prepaidUnit === 'months' ? 'months' : 'days';
-  const periodDays = count > 0 ? count * (unit === 'months' ? 30 : 1) : 0;
-  const entered = r.prepaidAmount !== '' && r.prepaidAmount != null;
-  if (!periodDays && !entered) return { whole: true, full: true, count, unit, amount: 0 };
-
-  const vat = 1 + num(taxRate) / 100;
-  const perDay = dayPrice(r, taxRate);
-  // One-off extras and the discount are settled out of the first payment
-  const oneOff = ((r.extras || []).reduce((s, e) => s + (e.perDay ? 0 : num(e.price)), 0) - num(r.discount)) * vat;
-  const amount = entered ? round2(num(r.prepaidAmount)) : round2(Math.max(0, periodDays * perDay + oneOff));
-
-  const end = r.status === 'completed' && r.returnDate ? r.returnDate : r.openEnded ? null : r.endDate;
-  const totalDays = end ? rentalDays(r.startDate, end, graceHours) : Infinity;
-  const total = num(paid) + Math.max(0, amount - num(recorded));
-  const credit = Math.max(0, total - oneOff);
-  // A stated period is what that pre-payment covers, even when the cash is not the rack rate.
-  // Money paid on top of it extends the cover at the normal daily rate.
-  const extra = periodDays > 0 ? Math.max(0, credit - amount) : credit;
-  const extraDays = perDay > 0 ? Math.floor(extra / perDay + 1e-4) : 0;
-  const days = (periodDays > 0 ? periodDays : 0) + extraDays;
-  const base = { whole: false, count, unit, amount, paid: round2(total), days, perDay };
-  if (days >= totalDays) return { ...base, full: true };
-
-  const leftover = Math.max(0, credit - days * perDay);
-  // The next payment follows the billing: one month for per-month rentals, one day for per-day rentals
-  const nextDays = Math.min(r.rateMode === 'monthly' ? 30 : 1, totalDays - days);
-  return {
-    ...base, full: false,
-    paidThrough: shiftDays(r.startDate, days),
-    nextDays, nextAmount: round2(Math.max(0, nextDays * perDay - leftover)),
-  };
+export function rentalAccount(r, invoice = null, taxRate = 0, graceHours = 1) {
+  const t = rentalTotals(r, taxRate, graceHours);
+  const inv = invoice && invoice.status !== 'void' ? invoiceTotals(invoice) : null;
+  const open = !!r.openEnded && r.status !== 'completed';
+  let total = t.total;
+  if (r.status === 'cancelled') total = 0;
+  else if (r.status === 'completed' && inv) total = inv.total;
+  const paid = inv ? inv.paid : 0;
+  return { ...t, open, rentalTotal: t.total, total: round2(total), paid: round2(paid), balance: round2(Math.max(0, total - paid)) };
 }
 
 /** What is still owed on a payable (money the business has to pay someone). */

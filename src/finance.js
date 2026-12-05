@@ -2,7 +2,7 @@ import { agencyExpenses, carReport, earnedRevenue } from '../shared/reporting.js
 import { toUsd } from '../shared/currency.js';
 // Derived numbers used by the dashboard, car pages and reports.
 
-import { invoiceTotals, rentalTotals, prepaidPlan, periodPrice, rentalSegments, round2 } from '../shared/calc.js';
+import { invoiceTotals, rentalTotals, rentalAccount, rentalSegments, round2 } from '../shared/calc.js';
 import { data, settings } from './store.js';
 import { inRange, daysUntil, todayStr } from './util.js';
 
@@ -15,40 +15,16 @@ const rentTaxRate = (r) => {
 
 export const rentTotals = (r) => rentalTotals(r, rentTaxRate(r), settings.value.graceHours);
 
-/** Pre-paid period, paid-through date and next payment of a rental (null if not pre-paid). */
-export const rentPrepaid = (r) => {
-  const invoice = rentInvoice(r);
-  const recorded = (invoice?.payments || []).filter((p) => p.reference === 'Pre-paid').reduce((s, p) => s + (+p.amount || 0), 0);
-  return prepaidPlan(r, rentTaxRate(r), settings.value.graceHours, invoice ? invoiceTotals(invoice).paid : 0, recorded);
-};
+/** Total, Paid and Balance of a rental (see rentalAccount). Paid includes upfront money, counted once. */
+export const rentAccount = (r) => rentalAccount(r, rentInvoice(r), rentTaxRate(r), settings.value.graceHours);
 
-/** What is still owed. A reservation invoice may only hold the pre-payment, so the rest of a dated rental still counts. An open return owes the next period. */
-export function amountLeft(r, plan = rentPrepaid(r)) {
-  if (!plan || plan.whole) return 0;
-  if (r.openEnded) return plan.nextAmount;
-  const invoice = rentInvoice(r);
-  const paid = invoice ? invoiceTotals(invoice).paid : plan.paid || 0;
-  if (invoice && r.status !== 'reserved') return round2(Math.max(0, invoiceTotals(invoice).balance));
-  return round2(Math.max(0, rentTotals(r).total - paid));
-}
-
-/** When that amount is due. A known return date means the end of the rental. */
-export function nextPaymentWhen(r, plan = rentPrepaid(r)) {
-  if (!plan) return null;
-  if (!r.openEnded && r.endDate) return r.endDate;
-  return plan.paidThrough;
-}
-
-/** Suggested price of a new pre-payment for `count` days or months. */
-export const rentPeriodPrice = (r, count, unit) => periodPrice(r, rentTaxRate(r), count, unit);
-
-/** Reserved or active pre-paid rentals that still have a payment coming, soonest first. */
-export function nextPayments() {
+/** Reserved or out rentals that still owe money, biggest balance first. */
+export function rentalsOwing() {
   return (data.value?.rentals || [])
-    .filter((r) => r.prepaid && (r.status === 'reserved' || r.status === 'active'))
-    .map((r) => ({ r, p: rentPrepaid(r) }))
-    .filter((x) => x.p && !x.p.full && amountLeft(x.r, x.p) > 0.004)
-    .sort((a, b) => String(nextPaymentWhen(a.r, a.p)).localeCompare(String(nextPaymentWhen(b.r, b.p))));
+    .filter((r) => r.status === 'reserved' || r.status === 'active')
+    .map((r) => ({ r, a: rentAccount(r) }))
+    .filter((x) => x.a.balance > 0.004)
+    .sort((x, y) => y.a.balance - x.a.balance);
 }
 
 /** Revenue earned in the period, net of tax: rent as it is earned, other invoices on their date. Rows have carId and customerId. */

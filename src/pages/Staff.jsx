@@ -24,15 +24,17 @@ export function bothCurrencies(amounts) {
   return [(usd || !lbp) && moneyAmount(usd, 'USD'), lbp && moneyAmount(lbp, 'LBP')].filter(Boolean).join(' · ');
 }
 
+/** Employees to pick from (an old name already on the record stays in the list). */
+const hasEmployees = () => !!data.value?.employees?.length;
 const staffNames = (current) => {
-  const names = (settings.value.staff || []).map((p) => p.name);
+  const names = (data.value?.employees || []).map((p) => p.name);
   if (current && !names.includes(current)) names.push(current);
   return names;
 };
 
 /** "Paid by" for a cost form bound to `f`: the company, or a staff member (out of his own pocket). */
 export function PaidByField({ f }) {
-  if (!settings.value.staff?.length && !f.v.paidBy) return null;
+  if (!hasEmployees() && !f.v.paidBy) return null;
   return (
     <Field label="Paid by" hint={f.v.paidBy ? `${f.v.paidBy} paid it from his own pocket` : 'Paid by the office'}>
       <Select options={[{ value: '', label: 'Company' }, ...staffNames(f.v.paidBy).map((n) => ({ value: n, label: n }))]} {...f.bind('paidBy')} />
@@ -42,7 +44,7 @@ export function PaidByField({ f }) {
 
 /** "Paid by Hasan" link under a cost in a list, or nothing. */
 export const PaidByNote = ({ row }) => (row.paidBy
-  ? <div class="sm"><Link href={`/staff/${encodeURIComponent(row.paidBy)}`}>Paid by {row.paidBy}</Link></div>
+  ? <div class="sm"><Link href={`/employees/${encodeURIComponent(row.paidBy)}`}>Paid by {row.paidBy}</Link></div>
   : null);
 
 /**
@@ -50,7 +52,7 @@ export const PaidByNote = ({ row }) => (row.paidBy
  * change it to when he actually took the money.
  */
 export function CollectedFields({ f }) {
-  if (!settings.value.staff?.length && !f.v.collectedBy) return null;
+  if (!hasEmployees() && !f.v.collectedBy) return null;
   const pick = (e) => {
     const who = e.currentTarget.value;
     f.setV((v) => ({ ...v, collectedBy: who, collectedAt: who ? v.collectedAt || nowLocal() : '' }));
@@ -130,8 +132,8 @@ export function StaffPage({ name }) {
     : moneyAmount(amount, currency));
 
   const d = data.value;
-  const person = staffMember(settings.value, name);
-  if (!person) return <div class="empty">{name} is not in the staff list. {isAdmin.value && <Link href="/settings">Settings → Extras & lists</Link>}</div>;
+  const person = staffMember(d, name);
+  if (!person) return <div class="empty">{name} is not an employee. <Link href="/employees">Employees</Link></div>;
 
   const plate = (carId) => byId('cars', carId)?.plate || '';
   const customer = (id) => byId('customers', id)?.name || '';

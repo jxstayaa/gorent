@@ -49,13 +49,16 @@ test('expenses, garage bills and agency papers can be marked paid by a staff mem
   let { api } = server;
 
   let boot = await api('GET', '/api/bootstrap');
-  assert.deepEqual(boot.settings.staff, [{ name: 'Hasan' }]);
+  assert.deepEqual(boot.employees, [], 'nobody is built in');
+  assert.equal(boot.settings.staff, undefined);
   assert.equal(boot.staffPayouts, undefined);
 
-  // Settings keep names only; duplicates and blanks are refused
-  assert.deepEqual((await api('PUT', '/api/settings', { staff: [{ name: ' Hasan ', salary: 1000 }, { name: 'Sami' }] })).staff, [{ name: 'Hasan' }, { name: 'Sami' }]);
-  await api('PUT', '/api/settings', { staff: [{ name: 'Hasan' }, { name: 'hasan' }] }, 400);
-  await api('PUT', '/api/settings', { staff: [{ name: '' }] }, 400);
+  // An admin adds employees; duplicates (any case) and blanks are refused
+  const hasan = await api('POST', '/api/employees', { name: ' Hasan ', phone: '70 000 000', salary: 1000 });
+  assert.deepEqual([hasan.name, hasan.phone, hasan.salary], ['Hasan', '70 000 000', undefined]);
+  const sami = await api('POST', '/api/employees', { name: 'Sami' });
+  await api('POST', '/api/employees', { name: 'hasan' }, 409);
+  await api('POST', '/api/employees', { name: '' }, 400);
 
   const car = await api('POST', '/api/cars', { plate: 'T1', make: 'Kia', model: 'Rio' });
   const fuel = await api('POST', '/api/expenses', { date: '2026-11-03', category: 'Fuel', amount: 50, currency: 'USD', vendor: 'Total', reference: 'R-1', paidBy: 'Hasan' });
@@ -73,10 +76,12 @@ test('expenses, garage bills and agency papers can be marked paid by a staff mem
   assert.equal((await api('PUT', `/api/documents/${paper.id}`, { notes: 'renewed' })).paidBy, 'Hasan');
   await api('PUT', `/api/documents/${paper.id}`, { paidBy: 'Nobody' }, 400);
 
-  // A name in use cannot disappear or be renamed; an unused one can
-  await api('PUT', '/api/settings', { staff: [{ name: 'Sami' }] }, 400);
-  await api('PUT', '/api/settings', { staff: [{ name: 'Hassan' }] }, 400);
-  await api('PUT', '/api/settings', { staff: [{ name: 'Hasan' }] });
+  // A name in use cannot be removed or renamed; an unused one can
+  await api('DELETE', `/api/employees/${hasan.id}`, undefined, 400);
+  await api('PUT', `/api/employees/${hasan.id}`, { name: 'Hassan' }, 400);
+  assert.equal((await api('PUT', `/api/employees/${hasan.id}`, { phone: '71 111 111' })).phone, '71 111 111');
+  assert.equal((await api('PUT', `/api/employees/${sami.id}`, { name: 'Samir' })).name, 'Samir');
+  await api('DELETE', `/api/employees/${sami.id}`);
 
   // Switching a record back to the company takes it off his list
   await api('PUT', `/api/expenses/${own.id}`, { paidBy: 'Hasan' });
@@ -105,7 +110,7 @@ test('expenses, garage bills and agency papers can be marked paid by a staff mem
   assert.equal(pre.invoice.payments.at(-1).collectedBy, 'Hasan');
 
   // A name with collections cannot be removed either
-  await api('PUT', '/api/settings', { staff: [] }, 400);
+  await api('DELETE', `/api/employees/${hasan.id}`, undefined, 400);
 
   // Handovers, repayments and 'from rental cash' are gone: those routes no longer exist, and paidFrom is ignored
   for (const url of ['/api/staffHandovers', '/api/staffRepayments']) {
@@ -142,7 +147,7 @@ test('expenses, garage bills and agency papers can be marked paid by a staff mem
   assert.equal(staffPayments('Hasan', boot).paid.length, 4, 'the records are still there');
   assert.equal(boot.expenses.find((e) => e.id === fuel.id).amount, 50);
   assert.equal(boot.staffSettlements.length, 1);
-  await api('PUT', '/api/settings', { staff: [] }, 400); // a closing keeps the name in use
+  await api('DELETE', `/api/employees/${hasan.id}`, undefined, 400); // a closing keeps the name in use
 
   // New costs after the closing are open; the closing survives a restart and can be undone
   const later = await api('POST', '/api/expenses', { date: '2026-12-05', category: 'Fuel', amount: 25, vendor: 'Total', reference: 'R-9', paidBy: 'Hasan' });

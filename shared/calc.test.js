@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { invoiceTotals, rentalTotals, rentalSegments } from './calc.js';
+import { invoiceTotals, rentalTotals, rentalSegments, rentalAccount } from './calc.js';
 
 test('percentage discount is applied before tax and payments', () => {
  const t = invoiceTotals({items:[{qty:2,unitPrice:125}], discountRate:12.5, taxRate:11, payments:[{amount:100}]});
@@ -59,4 +59,58 @@ test('a mid-rental car switch keeps each car’s kilometres', () => {
   assert.equal(segs[1].carId, 'b');
   assert.equal(segs[1].from, '2026-11-03T10:00');
   assert.equal(rentalTotals(r).driven, 120);
+});
+
+// Upfront ("pre-paid") money is a payment on the invoice, nothing more: Total = days × rate, Balance = Total − Paid (never < 0)
+const paidInvoice = (amount) => ({ items: [], payments: amount ? [{ amount }] : [], taxRate: 0 });
+const daysAgo = (days) => new Date(Date.now() - days * 864e5 + 30 * 60e3).toISOString(); // a little under N days ago
+
+test('fixed rental paid in full: 7 days × $140, $980 paid, nothing owed', () => {
+  const r = { status: 'active', startDate: '2026-12-01T10:00', endDate: '2026-12-08T10:00', dailyRate: 140 };
+  const a = rentalAccount(r, paidInvoice(980));
+  assert.deepEqual([a.days, a.total, a.paid, a.balance], [7, 980, 980, 0]);
+});
+
+test('fixed rental with part paid upfront: 10 days × $140, $980 paid, $420 owed', () => {
+  const r = { status: 'reserved', startDate: '2026-12-01T10:00', endDate: '2026-12-11T10:00', dailyRate: 140 };
+  const a = rentalAccount(r, paidInvoice(980));
+  assert.deepEqual([a.days, a.total, a.paid, a.balance], [10, 1400, 980, 420]);
+});
+
+test('open rental still inside the upfront money: day 3, $980 paid, balance $0 (not negative)', () => {
+  const r = { status: 'active', openEnded: true, startDate: daysAgo(3), endDate: '9999-12-31T23:59', dailyRate: 140 };
+  const a = rentalAccount(r, paidInvoice(980));
+  assert.deepEqual([a.open, a.days, a.total, a.paid, a.balance], [true, 3, 420, 980, 0]);
+});
+
+test('open rental past the upfront money: day 10, $980 paid, $420 owed', () => {
+  const r = { status: 'active', openEnded: true, startDate: daysAgo(10), endDate: null, dailyRate: 140 };
+  const a = rentalAccount(r, paidInvoice(980));
+  assert.deepEqual([a.days, a.total, a.paid, a.balance], [10, 1400, 980, 420]);
+});
+
+test('missing dates and no invoice do not break the summary', () => {
+  for (const r of [
+    { status: 'active', openEnded: true, startDate: null, endDate: null, dailyRate: 140 },
+    { status: 'reserved', openEnded: true, startDate: '2026-12-01T10:00', endDate: '', dailyRate: 140 },
+    { status: 'reserved', startDate: '2026-12-01T10:00', endDate: '', dailyRate: 140 },
+  ]) {
+    const a = rentalAccount(r, null);
+    assert.ok(Number.isFinite(a.total) && a.paid === 0 && a.balance >= 0);
+  }
+});
+
+test('the old pre-paid amount on a rental is never added to what was paid', () => {
+  const r = { status: 'active', startDate: '2026-12-01T10:00', endDate: '2026-12-08T10:00', dailyRate: 140, prepaid: true, prepaidAmount: 980, prepaidCount: 7, prepaidUnit: 'days' };
+  assert.equal(rentalAccount(r, paidInvoice(980)).paid, 980);
+  assert.equal(rentalAccount(r, paidInvoice(0)).balance, 980, 'an agreed amount that was never recorded is still owed');
+});
+
+test('a returned rental keeps what its invoice billed, a cancelled one owes nothing', () => {
+  // An older flat pre-paid price: $0 rate, invoice raised to $1,500 by a "Pre-paid" line, $1,500 paid
+  const r = { status: 'completed', startDate: '2026-11-06T20:00', endDate: '2026-11-17T20:00', returnDate: '2026-11-17T14:39', dailyRate: 0 };
+  const inv = { items: [{ description: 'Car rental', qty: 11, unitPrice: 0 }, { description: 'Pre-paid · RA-000005', qty: 1, unitPrice: 1500 }], payments: [{ amount: 1500 }] };
+  const a = rentalAccount(r, inv);
+  assert.deepEqual([a.rentalTotal, a.total, a.paid, a.balance], [0, 1500, 1500, 0]);
+  assert.equal(rentalAccount({ ...r, status: 'cancelled' }, paidInvoice(100)).balance, 0);
 });

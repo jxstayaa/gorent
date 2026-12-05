@@ -28,7 +28,7 @@ export const DEFAULT_SETTINGS = {
     'The renter is responsible for traffic fines, tolls and damages incurred during the rental period.',
   carCategories: ['Economy', 'Compact', 'Sedan', 'SUV', 'Luxury', 'Van', 'Pickup'],
   maintenanceTypes: ['Oil change', 'Tires', 'Brakes', 'Battery', 'General service', 'Inspection', 'Body repair', 'Mechanical repair', 'Cleaning', 'Other'],
-  expenseCategories: ['Fuel', 'Insurance', 'Registration', 'Cleaning', 'Parking', 'Traffic fines', 'Salaries', 'Rent', 'Utilities', 'Marketing', 'Car purchase / lease', 'Other'],
+  expenseCategories: ['Fuel', 'Insurance', 'Registration', 'Cleaning', 'Parking', 'Salaries', 'Rent', 'Utilities', 'Marketing', 'Car purchase / lease', 'Other'],
   extrasCatalog: [
     { name: 'GPS', price: 5, perDay: true },
     { name: 'Child seat', price: 4, perDay: true },
@@ -37,9 +37,6 @@ export const DEFAULT_SETTINGS = {
     { name: 'Delivery', price: 20, perDay: false },
   ],
   paymentMethods: ['Cash', 'Card', 'Bank transfer', 'Cheque'],
-  // People who pay expenses for the company out of the rental cash they hold. "Paid by" on expenses shows who.
-  staff: [{ name: 'Hasan' }],
-  fineTypes: ['Speeding', 'Red light', 'Parking', 'No seat belt', 'Phone while driving', 'Wrong way', 'Other'],
   softrasysEnabled: false,
   // The SOFTRASYS login is not a setting: it lives in the .env file (see server/env.js).
   softrasysLastSync: '',
@@ -56,8 +53,8 @@ export const TRACKER_SETTINGS = ['softrasysLastSync', 'softrasysLastError', 'sof
 // Rewritten on every save. GPS state (car_tracking) and odometer history (mileage_log) are not in
 // this list: they grow all day, so they are written row by row instead.
 const TABLES = [
-  'damages', 'fines', 'payable_payments', 'payables', 'payments', 'invoice_items', 'invoices',
-  'rental_switches', 'rental_charges', 'rental_extras', 'rentals', 'maintenance', 'expenses', 'staff_settlements',
+  'damages', 'payable_payments', 'payables', 'payments', 'invoice_items', 'invoices',
+  'rental_switches', 'rental_charges', 'rental_extras', 'rentals', 'maintenance', 'expenses', 'staff_settlements', 'employees',
   'documents', 'customers', 'vendors', 'cars', 'sessions', 'users', 'settings', 'counters',
 ];
 
@@ -103,6 +100,8 @@ function migrate(database) {
   ensureMileage(database);
   ensureDamages(database);
   ensureStaff(database);
+  ensureEmployees(database);
+  dropFines(database);
   ensureAccounts(database);
   convertInvoiceDatesToDayFirst(database);
 }
@@ -154,6 +153,59 @@ function ensureStaff(database) {
   if (payouts && !database.prepare('SELECT 1 FROM staff_payouts LIMIT 1').get()) database.exec('DROP TABLE staff_payouts');
 }
 
+// Employees (people like Hasan who collect from customers and pay from their own pocket) have their own table.
+// They used to be a list of names in the settings. Records point at the employee by name.
+function ensureEmployees(database) {
+  const exists = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'employees'").get();
+  if (exists) return;
+  database.exec(`CREATE TABLE employees (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    phone TEXT,
+    notes TEXT,
+    created_at TEXT,
+    created_by TEXT,
+    updated_at TEXT
+  )`);
+  // Move the old list across, plus any name already used on a record, so nothing loses its employee.
+  const names = new Map();
+  const add = (name) => { const n = String(name || '').trim(); if (n && !names.has(n.toLowerCase())) names.set(n.toLowerCase(), n); };
+  const hasTable = (t) => database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
+  const row = hasTable('settings') && database.prepare("SELECT value FROM settings WHERE key = 'staff'").get();
+  if (row) { try { for (const p of JSON.parse(row.value) || []) add(p?.name); } catch { /* unreadable list: names on records still come across */ } }
+  for (const [table, column] of [['expenses', 'paid_by'], ['maintenance', 'paid_by'], ['documents', 'paid_by'], ['payments', 'collected_by'], ['staff_settlements', 'person']]) {
+    if (!hasTable(table)) continue;
+    for (const r of database.prepare(`SELECT DISTINCT ${column} AS name FROM ${table} WHERE ${column} IS NOT NULL AND ${column} <> ''`).all()) add(r.name);
+  }
+  const insert = database.prepare('INSERT INTO employees (id, name, created_at, created_by) VALUES (?, ?, ?, ?)');
+  const at = new Date().toISOString();
+  for (const name of names.values()) insert.run(crypto.randomUUID(), name, at, 'system');
+  if (row) database.exec("DELETE FROM settings WHERE key = 'staff'");
+}
+
+// Traffic fines were removed. The table goes only when it is empty, so no real record is ever thrown away.
+function dropFines(database) {
+  const hasTable = (t) => database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(t);
+  if (hasTable('fines') && !database.prepare('SELECT 1 FROM fines LIMIT 1').get()) database.exec('DROP TABLE fines');
+  const charges = hasTable('rental_charges') && database.prepare('PRAGMA table_info(rental_charges)').all();
+  if (charges && charges.some((c) => c.name === 'fine_id') && !database.prepare('SELECT 1 FROM rental_charges WHERE fine_id IS NOT NULL LIMIT 1').get()) {
+    database.exec('ALTER TABLE rental_charges DROP COLUMN fine_id');
+  }
+  if (hasTable('settings')) {
+    database.exec("DELETE FROM settings WHERE key = 'fineTypes'");
+    const cats = database.prepare("SELECT value FROM settings WHERE key = 'expenseCategories'").get();
+    const used = hasTable('expenses') && database.prepare("SELECT 1 FROM expenses WHERE category = 'Traffic fines' LIMIT 1").get();
+    if (cats && !used) {
+      try {
+        const list = JSON.parse(cats.value);
+        if (Array.isArray(list) && list.includes('Traffic fines')) {
+          database.prepare("UPDATE settings SET value = ? WHERE key = 'expenseCategories'").run(JSON.stringify(list.filter((c) => c !== 'Traffic fines')));
+        }
+      } catch { /* leave an unreadable list alone */ }
+    }
+  }
+}
+
 function ensureMileage(database) {
   // No foreign keys to cars here: save() deletes and re-inserts the cars table, and a cascade would wipe these rows.
   database.exec(`CREATE TABLE IF NOT EXISTS car_tracking (
@@ -179,31 +231,8 @@ function ensureMileage(database) {
   )`);
   database.exec('CREATE INDEX IF NOT EXISTS idx_mileage_car ON mileage_log(car_id, at)');
   database.exec('CREATE INDEX IF NOT EXISTS idx_mileage_ref ON mileage_log(ref_type, ref_id)');
-  database.exec(`CREATE TABLE IF NOT EXISTS fines (
-    id TEXT PRIMARY KEY,
-    car_id TEXT NOT NULL REFERENCES cars(id),
-    at TEXT NOT NULL,
-    violation TEXT,
-    amount REAL,
-    currency TEXT NOT NULL DEFAULT 'USD',
-    reference TEXT,
-    location TEXT,
-    notes TEXT,
-    rental_id TEXT,
-    customer_id TEXT,
-    km REAL,
-    km_note TEXT,
-    charged_amount REAL,
-    paid_on TEXT,
-    expense_id TEXT,
-    created_at TEXT,
-    created_by TEXT,
-    updated_at TEXT
-  )`);
   const expenseColumns = database.prepare('PRAGMA table_info(expenses)').all();
   if (expenseColumns.length && !expenseColumns.some((c) => c.name === 'mileage')) database.exec('ALTER TABLE expenses ADD COLUMN mileage REAL');
-  const chargeColumns = database.prepare('PRAGMA table_info(rental_charges)').all();
-  if (chargeColumns.length && !chargeColumns.some((c) => c.name === 'fine_id')) database.exec('ALTER TABLE rental_charges ADD COLUMN fine_id TEXT');
 }
 
 function ensureDamages(database) {
@@ -233,6 +262,8 @@ function ensureDamages(database) {
   if (damageColumns.length && !damageColumns.some((c) => c.name === 'payer_name')) database.exec('ALTER TABLE damages ADD COLUMN payer_name TEXT');
   if (damageColumns.length && !damageColumns.some((c) => c.name === 'payer_phone')) database.exec('ALTER TABLE damages ADD COLUMN payer_phone TEXT');
   if (damageColumns.length && !damageColumns.some((c) => c.name === 'invoice_id')) database.exec('ALTER TABLE damages ADD COLUMN invoice_id TEXT');
+  if (damageColumns.length && !damageColumns.some((c) => c.name === 'collected_by')) database.exec('ALTER TABLE damages ADD COLUMN collected_by TEXT');
+  if (damageColumns.length && !damageColumns.some((c) => c.name === 'collected_at')) database.exec('ALTER TABLE damages ADD COLUMN collected_at TEXT');
   const chargeColumns = database.prepare('PRAGMA table_info(rental_charges)').all();
   if (chargeColumns.length && !chargeColumns.some((c) => c.name === 'damage_id')) database.exec('ALTER TABLE rental_charges ADD COLUMN damage_id TEXT');
 }
@@ -379,7 +410,6 @@ function load(database) {
       extras: (extras.get(row.id) || []).map((extra) => ({ id: extra.id, name: str(extra.name), price: extra.price, perDay: !!extra.per_day })),
       extraCharges: (charges.get(row.id) || []).map((charge) => ({
         id: charge.id, description: str(charge.description), amount: charge.amount,
-        ...(charge.fine_id ? { fineId: charge.fine_id } : {}),
         ...(charge.damage_id ? { damageId: charge.damage_id } : {}),
       })),
       switches: (switches.get(row.id) || []).map((s) => ({
@@ -410,18 +440,12 @@ function load(database) {
       currency: row.currency === 'LBP' ? 'LBP' : 'USD', vendor: str(row.vendor), description: str(row.description), paymentMethod: str(row.payment_method),
       reference: str(row.reference), mileage: row.mileage ?? null, paidBy: str(row.paid_by), settledId: row.settled_id || '', createdAt: row.created_at, createdBy: row.created_by,
     })),
-    fines: database.prepare('SELECT * FROM fines').all().map((row) => ({
-      id: row.id, carId: row.car_id, at: row.at, violation: str(row.violation), amount: row.amount,
-      currency: row.currency === 'LBP' ? 'LBP' : 'USD', reference: str(row.reference), location: str(row.location),
-      notes: str(row.notes), rentalId: row.rental_id || null, customerId: row.customer_id || null, km: row.km ?? null,
-      kmNote: str(row.km_note), chargedAmount: row.charged_amount ?? null, paidOn: str(row.paid_on),
-      expenseId: row.expense_id || null, createdAt: row.created_at, createdBy: row.created_by, updatedAt: row.updated_at,
-    })),
     damages: database.prepare('SELECT * FROM damages').all().map((row) => ({
       id: row.id, carId: row.car_id, at: row.at, description: str(row.description), amount: row.amount,
       method: str(row.method), paidOn: str(row.paid_on), notes: str(row.notes), rentalId: row.rental_id || null,
       customerId: row.customer_id || null, paymentId: row.payment_id || null, receivedBy: row.received_by || null,
       outside: !!row.outside, payerName: str(row.payer_name), payerPhone: str(row.payer_phone), invoiceId: row.invoice_id || null,
+      collectedBy: str(row.collected_by), collectedAt: str(row.collected_at),
       createdAt: row.created_at, createdBy: row.created_by, updatedAt: row.updated_at,
     })),
     payables: database.prepare('SELECT * FROM payables').all().map((row) => ({
@@ -439,6 +463,9 @@ function load(database) {
       storedName: row.file_path ? path.basename(row.file_path) : '',
       cost: row.cost ?? null, currency: row.currency === 'LBP' ? 'LBP' : 'USD', costDate: str(row.cost_date), paidBy: str(row.paid_by), settledId: row.settled_id || '',
       createdAt: row.created_at, createdBy: row.created_by, updatedAt: row.updated_at,
+    })),
+    employees: database.prepare('SELECT * FROM employees ORDER BY name COLLATE NOCASE').all().map((row) => ({
+      id: row.id, name: row.name, phone: str(row.phone), notes: str(row.notes), createdAt: row.created_at, createdBy: row.created_by, updatedAt: row.updated_at,
     })),
     staffSettlements: database.prepare('SELECT * FROM staff_settlements ORDER BY closed_at').all().map((row) => ({
       id: row.id, person: row.person, closedAt: row.closed_at,
@@ -519,8 +546,8 @@ function persist(database, data, extra) {
           idOf(extra), rental.id, position, nil(extra.name), num(extra.price), bit(extra.perDay));
       });
       (rental.extraCharges || []).forEach((charge, position) => {
-        run('INSERT INTO rental_charges (id, rental_id, position, description, amount, fine_id, damage_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          idOf(charge), rental.id, position, nil(charge.description), num(charge.amount), nil(charge.fineId), nil(charge.damageId));
+        run('INSERT INTO rental_charges (id, rental_id, position, description, amount, damage_id) VALUES (?, ?, ?, ?, ?, ?)',
+          idOf(charge), rental.id, position, nil(charge.description), num(charge.amount), nil(charge.damageId));
       });
       (rental.switches || []).forEach((s, position) => {
         run('INSERT INTO rental_switches (id, rental_id, position, from_car_id, to_car_id, at, from_mileage, to_mileage, switched_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -560,21 +587,13 @@ function persist(database, data, extra) {
         nil(expense.description), nil(expense.paymentMethod), nil(expense.reference), num(expense.mileage), expense.createdAt || null, expense.createdBy || null,
         nil(expense.paidBy), nil(expense.settledId));
     }
-    for (const fine of data.fines || []) {
-      run(`INSERT INTO fines (id, car_id, at, violation, amount, currency, reference, location, notes, rental_id, customer_id, km, km_note,
-            charged_amount, paid_on, expense_id, created_at, created_by, updated_at)
-           VALUES (${Array(19).fill('?').join(', ')})`,
-        fine.id, fine.carId, fine.at, nil(fine.violation), num(fine.amount), fine.currency === 'LBP' ? 'LBP' : 'USD', nil(fine.reference),
-        nil(fine.location), nil(fine.notes), nil(fine.rentalId), nil(fine.customerId), num(fine.km), nil(fine.kmNote),
-        num(fine.chargedAmount), nil(fine.paidOn), nil(fine.expenseId), fine.createdAt || null, fine.createdBy || null, fine.updatedAt || null);
-    }
     for (const damage of data.damages || []) {
-      run(`INSERT INTO damages (id, car_id, at, description, amount, method, paid_on, notes, rental_id, customer_id, payment_id, received_by, outside, payer_name, payer_phone, invoice_id, created_at, created_by, updated_at)
-           VALUES (${Array(19).fill('?').join(', ')})`,
+      run(`INSERT INTO damages (id, car_id, at, description, amount, method, paid_on, notes, rental_id, customer_id, payment_id, received_by, outside, payer_name, payer_phone, invoice_id, created_at, created_by, updated_at, collected_by, collected_at)
+           VALUES (${Array(21).fill('?').join(', ')})`,
         damage.id, damage.carId, damage.at, nil(damage.description), num(damage.amount), nil(damage.method), nil(damage.paidOn),
         nil(damage.notes), nil(damage.rentalId), nil(damage.customerId), nil(damage.paymentId), damage.receivedBy || null,
         bit(damage.outside), nil(damage.payerName), nil(damage.payerPhone), nil(damage.invoiceId),
-        damage.createdAt || null, damage.createdBy || null, damage.updatedAt || null);
+        damage.createdAt || null, damage.createdBy || null, damage.updatedAt || null, nil(damage.collectedBy), nil(damage.collectedAt));
     }
     for (const payable of data.payables) {
       run(`INSERT INTO payables (id, person, phone, vendor_id, reason, amount, date, due_date, notes, created_at, created_by, updated_at)
@@ -594,6 +613,10 @@ function persist(database, data, extra) {
         doc.id, doc.title, nil(doc.category), nil(doc.notes), nil(doc.expiresOn), doc.fileName || null, doc.mime || null,
         doc.size ?? null, filePath, num(doc.cost), doc.currency === 'LBP' ? 'LBP' : 'USD', nil(doc.costDate),
         doc.createdAt || null, doc.createdBy || null, doc.updatedAt || null, nil(doc.paidBy), nil(doc.settledId));
+    }
+    for (const e of data.employees || []) {
+      run('INSERT INTO employees (id, name, phone, notes, created_at, created_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        idOf(e), e.name, nil(e.phone), nil(e.notes), e.createdAt || null, e.createdBy || null, e.updatedAt || null);
     }
     for (const st of data.staffSettlements || []) {
       run(`INSERT INTO staff_settlements (id, person, closed_at, collected_usd, collected_lbp, paid_usd, paid_lbp, collected_count, paid_count, note, created_by)

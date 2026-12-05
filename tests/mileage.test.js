@@ -39,7 +39,7 @@ function fakeSoftrasys() {
   return { server, calls, record, push: (...rows) => { log = [...log, ...rows]; } };
 }
 
-test('GPS mileage, rentals, garage, fuel and fines share one odometer history', { timeout: 120000 }, async (t) => {
+test('GPS mileage, rentals, garage and fuel share one odometer history', { timeout: 120000 }, async (t) => {
   const feed = fakeSoftrasys();
   await new Promise((resolve) => feed.server.listen(0, resolve));
   const feedPort = feed.server.address().port;
@@ -102,7 +102,7 @@ test('GPS mileage, rentals, garage, fuel and fines share one odometer history', 
   assert.match(feed.calls.at(-1).path, /LogGetTopGpsInfo$/);
   assert.equal(feed.calls.at(-1).toprecords, '2000');
   assert.equal(first.tracking[car.id].vehicleId, '1100000474');
-  await api('POST', '/api/tracking/sync', undefined, 429); // one call a minute
+  await api('POST', '/api/tracking/sync', undefined, 429); // one call per interval
 
   // Rental goes out two hours ago at 10,000 km
   const rental = await api('POST', '/api/rentals', { carId: car.id, customerId: customer.id, startDate: local(ago(120)), endDate: local(new Date(Date.now() + 864e5)) });
@@ -127,58 +127,51 @@ test('GPS mileage, rentals, garage, fuel and fines share one odometer history', 
   assert.ok(rows.filter((r) => r.source === 'gps').length >= 4, 'GPS samples every 15 minutes and at engine off');
   assert.ok(rows.some((r) => r.note === 'Engine off'));
 
-  // A speeding ticket half way through the drive: the rental and the odometer are found
-  const fine = await api('POST', '/api/fines', { carId: car.id, at: local(ago(85)), violation: 'Speeding', amount: 50, currency: 'USD', reference: 'T-1' });
-  assert.equal(fine.rentalId, rental.id);
-  assert.equal(fine.customerId, customer.id);
-  assert.ok(fine.km > 10025 && fine.km < 10035, `odometer at the fine about 10,030 km, got ${fine.km}`);
-  assert.match(fine.location, /^Point \d+ km$/, 'the GPS position near that time is used as the location');
+  // Traffic fines are gone
+  await api('POST', '/api/fines', { carId: car.id, at: local(ago(85)), amount: 50 }, 404);
   const preview = await api('GET', `/api/cars/${car.id}/km-at?at=${encodeURIComponent(local(ago(85)))}`);
   assert.equal(preview.rentalId, rental.id);
-  await api('POST', `/api/fines/${fine.id}/charge`, {});
-  await api('POST', `/api/fines/${fine.id}/charge`, {}, 400);
-  await api('PUT', `/api/fines/${fine.id}`, { at: local(ago(80)) }, 400);
+  assert.ok(preview.km > 10025 && preview.km < 10035, `odometer about 10,030 km, got ${preview.km}`);
 
-  // A fine with no rental behind it cannot go on a customer bill
-  const own = await api('POST', '/api/fines', { carId: car.id, at: local(ago(60 * 24 * 5)), violation: 'Parking', amount: 20 });
-  assert.equal(own.rentalId, null);
-  await api('POST', `/api/fines/${own.id}/charge`, {}, 400);
+  // Damage paid while the car is still out, taken by an employee: the money is recorded at once, under his name
+  await api('POST', '/api/employees', { name: 'Hasan' });
+  const damage = await api('POST', '/api/damages', { carId: car.id, at: local(ago(85)), description: 'Mirror', amount: 30, paidOn: local(new Date()).slice(0, 10), collectedBy: 'Hasan', collectedAt: local(ago(10)) });
+  assert.equal(damage.collectedBy, 'Hasan');
+  let data = await api('GET', '/api/bootstrap');
+  let inv = data.invoices.find((i) => i.id === data.rentals.find((r) => r.id === rental.id).invoiceId);
+  assert.ok(inv, 'the rental has an invoice for the damage money even though the car is still out');
+  assert.deepEqual(inv.payments.map((p) => [p.amount, p.collectedBy]), [[30, 'Hasan']]);
 
-  // Return: the real odometer reads 10,058. It wins over the GPS estimate, and the fine is on the bill.
+  // Return: the real odometer reads 10,058. It wins over the GPS estimate, and the damage stays on the bill.
   const back = await api('POST', `/api/rentals/${rental.id}/return`, { returnDate: local(new Date()), endMileage: 10058, extraCharges: [{ description: 'Cleaning', amount: 10 }] });
-  assert.ok(back.invoice.items.some((i) => /Traffic fine – Speeding/.test(i.description) && i.unitPrice === 50));
+  assert.equal(back.invoice.id, inv.id);
+  assert.ok(back.invoice.items.some((i) => /Damage – Mirror/.test(i.description)));
   assert.ok(back.invoice.items.some((i) => i.description === 'Cleaning'));
+  assert.deepEqual(back.invoice.payments.map((p) => [p.amount, p.collectedBy]), [[30, 'Hasan']]);
   let state = await api('GET', '/api/tracking');
   assert.equal(state.mileage[car.id], 10058);
   assert.equal(state.tracking[car.id].lastReadingKm, 10058);
   assert.equal(state.tracking[car.id].gpsKmSinceReading, 0);
   assert.ok((await history(car.id)).some((r) => r.source === 'return' && r.km === 10058 && r.refId === rental.id));
 
-  // Undoing the charge takes the line off the invoice again
-  await api('POST', `/api/fines/${fine.id}/uncharge`);
-  let inv = (await api('GET', '/api/bootstrap')).invoices.find((i) => i.id === back.invoice.id);
-  assert.ok(!inv.items.some((i) => /Traffic fine/.test(i.description)));
-  await api('POST', `/api/fines/${fine.id}/charge`, { amount: 55 });
-  inv = (await api('GET', '/api/bootstrap')).invoices.find((i) => i.id === back.invoice.id);
-  assert.ok(inv.items.some((i) => /Traffic fine/.test(i.description) && i.unitPrice === 55));
-
-  // Paying the authority is a car expense
-  await api('POST', `/api/fines/${fine.id}/pay`, { date: local(new Date()).slice(0, 10) });
-  let data = await api('GET', '/api/bootstrap');
-  const paid = data.fines.find((f) => f.id === fine.id);
-  const expense = data.expenses.find((e) => e.id === paid.expenseId);
-  assert.equal(expense.category, 'Traffic fines');
-  assert.equal(expense.carId, car.id);
-  await api('POST', `/api/fines/${fine.id}/unpay`);
-  data = await api('GET', '/api/bootstrap');
-  assert.ok(!data.expenses.some((e) => e.id === expense.id));
-
   // Undo the return: its history row goes, the rental is out again
   await api('POST', `/api/rentals/${rental.id}/reopen`);
   assert.ok(!(await history(car.id)).some((r) => r.source === 'return'));
   await api('POST', `/api/rentals/${rental.id}/return`, { returnDate: local(new Date()), endMileage: 10058 });
   inv = (await api('GET', '/api/bootstrap')).invoices.find((i) => i.id === back.invoice.id);
-  assert.ok(inv.items.some((i) => /Traffic fine/.test(i.description)), 'a charged fine survives a second return');
+  assert.ok(inv.items.some((i) => /Damage – Mirror/.test(i.description)), 'paid damage survives a second return');
+
+  // The car is rented again and the GPS counts 10 more km. A return reopened by mistake and recorded again
+  // with its old reading goes into the history, but does not throw away the distance the GPS counted since.
+  feed.push(feed.record(162, 5, 70, 60), feed.record(163, 4, 70.01, 0, 0));
+  await wait(1100);
+  await api('POST', '/api/tracking/sync');
+  const gpsKm = (await api('GET', '/api/tracking')).mileage[car.id];
+  assert.ok(gpsKm > 10066 && gpsKm < 10070, `GPS odometer about 10,068 km, got ${gpsKm}`);
+  await api('POST', `/api/rentals/${rental.id}/reopen`);
+  await api('POST', `/api/rentals/${rental.id}/return`, { returnDate: local(ago(30)), endMileage: 10058 });
+  assert.equal((await api('GET', '/api/tracking')).mileage[car.id], gpsKm, 'a late-entered return does not roll the GPS odometer back');
+  assert.ok((await history(car.id)).some((r) => r.source === 'return' && r.km === 10058));
 
   // Garage visit and a fuel stop record the odometer; scheduled jobs do not
   const job = await api('POST', '/api/maintenance', { carId: car.id, type: 'Oil change', date: local(new Date()).slice(0, 10), mileage: 10070, status: 'scheduled' });
@@ -206,7 +199,7 @@ test('GPS mileage, rentals, garage, fuel and fines share one odometer history', 
 
   // Unlinking stops the plate from linking it again on the next call
   await api('DELETE', `/api/tracking/link/${car.id}`);
-  feed.push(feed.record(162, 1, 61, 30));
+  feed.push(feed.record(164, 1, 71, 30));
   await wait(1100);
   const after = await api('POST', '/api/tracking/sync');
   assert.equal(after.records, 1);

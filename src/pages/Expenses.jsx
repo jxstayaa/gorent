@@ -73,7 +73,7 @@ export function Expenses() {
 
   return (
     <>
-      <PageHeader title="Expenses" sub="Fuel, insurance, fines, salaries, rent and other costs (repairs go in Maintenance)">
+      <PageHeader title="Expenses" sub="Fuel, insurance, salaries, rent and other costs (repairs go in Maintenance)">
         <button class="btn" onClick={exportCsv}>Export CSV</button>
         <button class="btn primary" onClick={() => setEdit({})}>+ Add expense</button>
       </PageHeader>

@@ -14,7 +14,7 @@ function General() {
   const f = useForm({ ...s, company: { ...s.company } });
   const setCo = (k) => ({ value: f.v.company[k] || '', onInput: (e) => f.set('company', { ...f.v.company, [k]: e.currentTarget.value }) });
   // Tracker settings have their own tab; never send a stale copy of them from here
-  const save = (e) => { e.preventDefault(); act(() => api.put('/api/settings', Object.fromEntries(Object.entries(f.v).filter(([k]) => !k.startsWith('softrasys') && k !== 'staff'))), 'Settings saved'); };
+  const save = (e) => { e.preventDefault(); act(() => api.put('/api/settings', Object.fromEntries(Object.entries(f.v).filter(([k]) => !k.startsWith('softrasys')))), 'Settings saved'); };
   return (
     <form onSubmit={save}>
       <Card title="Company (shown on invoices and contracts)">
@@ -59,7 +59,7 @@ function Tracking() {
     try {
       const res = await api.post('/api/tracking/sync');
       await reload();
-      toast(`${res.records ?? 0} GPS records · ${res.matched ?? 0} cars updated${res.more ? ' · more to fetch next minute' : ''}`);
+      toast(`${res.records ?? 0} GPS records · ${res.matched ?? 0} cars updated${res.more ? ' · more to fetch in 2 minutes' : ''}`);
     } catch (e) { toast(e.message, 'error'); await reload().catch(() => {}); }
     setBusy(false);
   };
@@ -71,7 +71,7 @@ function Tracking() {
     <>
       <form onSubmit={save}>
         <Card title="SOFTRASYS EyeManager">
-          <p class="muted">The server asks SOFTRASYS once a minute for new GPS records. Cars are linked by plate number; link the rest below. Each car's mileage then follows the tracker: the car's OBD odometer when it reports one, otherwise the GPS distance added to the last odometer staff read at pick-up, return, the garage or a fuel stop.</p>
+          <p class="muted">The server asks SOFTRASYS every 2 minutes for new GPS records. Cars are linked by plate number; link the rest below. Each car's mileage then follows the tracker: the car's OBD odometer when it reports one, otherwise the GPS distance added to the last odometer staff read at pick-up, return, the garage or a fuel stop.</p>
           <div class="grid g3">
             <Field label="Username"><input autocomplete="off" {...f.bind('softrasysUsername')} /></Field>
             <Field label="Password" hint={s.softrasysPasswordSet ? 'Saved on this PC, not in the database. Leave empty to keep it.' : 'Not set'}><input type="password" autocomplete="new-password" {...f.bind('softrasysPassword')} /></Field>
@@ -128,36 +128,18 @@ function ManualLink({ car, onLink }) {
 
 function Lists() {
   const s = settings.value;
-  const keys = [['carCategories', 'Car categories'], ['maintenanceTypes', 'Maintenance types'], ['expenseCategories', 'Expense categories'], ['paymentMethods', 'Payment methods'], ['fineTypes', 'Traffic fine types']];
+  const keys = [['carCategories', 'Car categories'], ['maintenanceTypes', 'Maintenance types'], ['expenseCategories', 'Expense categories'], ['paymentMethods', 'Payment methods']];
   const [v, setV] = useState(Object.fromEntries(keys.map(([k]) => [k, (s[k] || []).join('\n')])));
   const [extras, setExtras] = useState(structuredClone(s.extrasCatalog || []));
   const setExtra = (i, k, val) => setExtras(extras.map((x, j) => (j === i ? { ...x, [k]: val } : x)));
-  const [staff, setStaff] = useState(structuredClone(s.staff || []));
-  const setPerson = (i, k, val) => setStaff(staff.map((x, j) => (j === i ? { ...x, [k]: val } : x)));
   const save = (e) => {
     e.preventDefault();
     const body = Object.fromEntries(keys.map(([k]) => [k, lines(v[k])]));
     body.extrasCatalog = extras.filter((x) => x.name).map((x) => ({ name: x.name, price: +x.price || 0, perDay: !!x.perDay }));
-    body.staff = staff.filter((x) => x.name?.trim()).map((x) => ({ name: x.name.trim() }));
     act(() => api.put('/api/settings', body), 'Lists saved');
   };
   return (
     <form onSubmit={save}>
-      <Card title="Staff who collect and pay">
-        <p class="muted sm">People who collect rental money from customers and pay expenses, garage bills and agency papers from their own pocket. They show under “Collected by” on payments and “Paid by” on costs, and each gets a page in the menu listing everything they collected and paid, week by week and month by month. A name that already has records cannot be changed.</p>
-        <div class="lines">
-          <div class="line-row head extras-row"><span>Name</span><span /><span /><span /></div>
-          {staff.map((x, i) => (
-            <div class="line-row extras-row">
-              <input value={x.name} onInput={(e) => setPerson(i, 'name', e.currentTarget.value)} />
-              <span />
-              <span />
-              <button type="button" class="icon-btn" onClick={() => setStaff(staff.filter((_, j) => j !== i))} aria-label="Remove">✕</button>
-            </div>
-          ))}
-          <button type="button" class="btn sm" onClick={() => setStaff([...staff, { name: '' }])}>+ Add person</button>
-        </div>
-      </Card>
       <Card title="Rental extras">
         <div class="lines">
           <div class="line-row head extras-row"><span>Name</span><span>Price</span><span>Charged</span><span /></div>

@@ -30,17 +30,18 @@ There's no public website or customer portal; it's for staff only.
 | Area | What it does |
 |---|---|
 | **Dashboard** | Greeting, today's pick-ups and returns, overdue cars, the next 7 days, fleet count and utilization, this month's revenue, costs and profit, what customers owe, and what the company owes |
-| **Rentals** | Reserved, out now, overdue, completed, cancelled, and all. Create, edit, check out, return, cancel, and print the agreement. Daily billing, or monthly (30 days = 1 month) |
+| **Rentals** | Reserved, out now, overdue, completed, cancelled, and all. Create, edit, check out, return, cancel, and print the agreement. Daily billing, or monthly (30 days = 1 month). Money paid upfront is a dollar payment recorded by hand ("Add pre-payment"), never turned into days. Each rental shows Total (days × rate; an open return counts the days so far), Paid and Balance (never below $0) |
 | **Planner** | Fleet timeline for 7, 14, or 30 days. Click an empty day to book. Click a booking to open it |
 | **Fleet** | Plate, rates (daily / weekly / monthly), deposit, documents, service dates, profit and utilization. Rented and maintenance are derived from rentals and open jobs |
 | **Customers** | Person or company, phone with country code, ID upload, license, blacklist, rental history, balance due |
 | **Maintenance** | Scheduled, in the garage, or completed. A car in the garage cannot be rented. Completing a job updates mileage and the next service |
-| **GPS & mileage** | SOFTRASYS EyeManager feed, polled once a minute. Each car shows its live position, speed and odometer. Every reading is kept in the car's **Mileage** tab: pick-up, return, car switches, garage visits, fuel stops, dashboard readings and GPS samples (every 15 min while driving and at engine off). Alerts flag a car moving with no rental |
-| **Traffic fines** | Record a ticket and the system finds the rental and customer that had the car at that minute, the odometer then, and the GPS location. Charge it to the rental's bill, mark it paid (a car expense) |
+| **GPS & mileage** | SOFTRASYS EyeManager feed, polled every 2 minutes. Each car shows its live position, speed and odometer. Every reading is kept in the car's **Mileage** tab: pick-up, return, car switches, garage visits, fuel stops, dashboard readings and GPS samples (every 15 min while driving and at engine off). Alerts flag a car moving with no rental |
+| **Damage** | A customer (or someone from outside) pays for damage. The money is recorded on the rental's invoice at once, even while the car is still out, with who collected it |
 | **Invoices** | From a rental or entered by hand. Line items, VAT, percent or fixed discount, partial payments, void, print, CSV. Revenue is the invoice date, excluding tax |
 | **Expenses** | Date, category, optional car, cost in US$ or L.L, saved vendor, payment method. CSV. Repairs stay in Maintenance |
 | **Vendors** | Garage, parts, tires, and the other trades |
-| **Reports** | Profit and loss for any period, monthly revenue versus costs, profit per car, cost breakdown, top customers |
+| **Employees** | Admins add employees (name, phone). Each one's page shows what they collected from customers and paid from their own pocket, week by week and month by month, with **Close account** to settle and start again from zero |
+| **Reports** | Profit and loss for any period, monthly revenue versus costs, profit per car, cost breakdown, top customers, and per employee the accounts closed in the period (collected and paid from pocket) |
 | **Agency** | Office papers (license, insurance, registration, contract, tax, lease, other). Flags documents that are expired or expire within 30 days |
 | **Settings** | Admin only. Company, VAT, prefixes, lists, users, and backup / restore of the SQLite database |
 
@@ -151,7 +152,7 @@ After that, go to **Settings → General** and enter the company address, phone,
 
 Set it up in **Settings → GPS tracking**: username, password, and turn the feed on. The password stays on the server and is never sent to the browser.
 
-- The first call fetches the live snapshot (`lastlogId=0`). After that each call passes the highest LogId received, as the SOFTRASYS manual asks, at most once a minute with up to 2000 records.
+- The first call fetches the live snapshot (`lastlogId=0`). After that each call passes the highest LogId received, as the SOFTRASYS manual asks, every 2 minutes with up to 2000 records (the manual allows once a minute).
 - Cars are linked to feed vehicles by plate (punctuation ignored). Link the rest by hand in the same tab.
 - The odometer comes from the car's OBD when it reports one, lined up with the dashboard. Otherwise it is the GPS distance added to the last odometer staff typed in. Each typed reading (pick-up, return, garage, fuel, **Record odometer**) resets that base, so GPS drift never builds up.
 - The manual says the *Secure* endpoint encrypts its payload but does not give the method. The server tries it first and falls back to the plain `LogGetTopGpsInfo` endpoint.

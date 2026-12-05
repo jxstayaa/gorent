@@ -5,7 +5,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { invoiceTotals, prepaidPlan } from '../shared/calc.js';
+import { invoiceTotals } from '../shared/calc.js';
 
 test('customer documents, phones, rental returns and VAT work through the API', { timeout: 120000 }, async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'gorent-test-'));
@@ -91,36 +91,26 @@ test('customer documents, phones, rental returns and VAT work through the API', 
   assert.equal(monthBack.invoice.applyVat, false);
   assert.equal(invoiceTotals(monthBack.invoice).total, 900);
 
-  // Pre-paid 3 months for $1,800, open return: next payment is one month ($600); a later pre-payment moves it
+  // Upfront money is a dollar payment only. Open return, $600 a month, $1,800 paid upfront: nothing is marked paid
+  // automatically, and the money is never turned into "paid until" days. The bill is the time out × the rate.
   const longCar = await api('POST', '/api/cars', { plate: 'TEST-PRE', make: 'Test', model: 'Prepaid', dailyRate: 25, monthlyRate: 600 });
-  const longRental = await api('POST', '/api/rentals', { customerId: customer.id, carId: longCar.id, startDate: '2026-11-01T10:00', openEnded: true, rateMode: 'monthly', monthlyRate: 600, prepaid: true, prepaidCount: 3, prepaidUnit: 'months', prepaidAmount: 1800 });
+  const longRental = await api('POST', '/api/rentals', { customerId: customer.id, carId: longCar.id, startDate: '2026-11-01T10:00', openEnded: true, rateMode: 'monthly', monthlyRate: 600 });
   assert.equal(longRental.rateMode, 'monthly');
+  await api('POST', `/api/rentals/${longRental.id}/prepay`, { amount: 0 }, 400);
+  const first = await api('POST', `/api/rentals/${longRental.id}/prepay`, { amount: 1800, date: '2026-11-01' });
+  assert.equal(first.invoice.payments.length, 1);
+  assert.equal(first.invoice.payments[0].reference, 'Pre-paid');
+  assert.equal(first.rental.prepaid, true);
+  assert.ok(!first.invoice.items.some((i) => /^Pre-paid/.test(i.description)), 'no pre-paid top-up line on the invoice');
   // Changing the customer on a rental moves its invoice to the new customer.
   const otherCustomer = await api('POST', '/api/customers', { name: 'Second Customer', phone: '+961 3 123 457' });
   await api('PUT', `/api/rentals/${longRental.id}`, { customerId: otherCustomer.id });
   assert.equal((await api('GET', '/api/bootstrap')).invoices.find((i) => i.rentalId === longRental.id).customerId, otherCustomer.id);
   await api('PUT', `/api/rentals/${longRental.id}`, { customerId: customer.id });
-  const prepaidInvoice = (await api('GET', '/api/bootstrap')).invoices.find((i) => i.rentalId === longRental.id);
-  assert.equal(prepaidInvoice.customerId, customer.id);
-  assert.equal(invoiceTotals(prepaidInvoice).total, 1800);
-  assert.equal(invoiceTotals(prepaidInvoice).balance, 0);
   await api('POST', `/api/rentals/${longRental.id}/checkout`, { startMileage: 5, startDate: longRental.startDate });
-  const planOf = (b) => {
-    const r = b.rentals.find((x) => x.id === longRental.id);
-    const i = b.invoices.find((x) => x.id === r.invoiceId);
-    const recorded = (i?.payments || []).filter((p) => p.reference === 'Pre-paid').reduce((s, p) => s + p.amount, 0);
-    return prepaidPlan(r, 0, 1, i ? invoiceTotals(i).paid : 0, recorded);
-  };
-  let plan = planOf(await api('GET', '/api/bootstrap'));
-  assert.equal(plan.paidThrough, '2027-01-30T10:00');
-  assert.equal(plan.nextAmount, 600);
-  await api('POST', `/api/rentals/${longRental.id}/prepay`, { count: 0, unit: 'months' }, 400);
-  const prepay = await api('POST', `/api/rentals/${longRental.id}/prepay`, { count: 2, unit: 'months', date: '2026-11-20' });
-  assert.equal(prepay.invoice.payments.at(-1).amount, 1200);
-  assert.equal(prepay.invoice.payments.at(-1).reference, 'Pre-payment · 2 months');
-  plan = planOf(await api('GET', '/api/bootstrap'));
-  assert.equal(plan.paidThrough, '2027-03-31T10:00');
-  assert.equal(plan.nextAmount, 600);
+  const prepay = await api('POST', `/api/rentals/${longRental.id}/prepay`, { amount: 1200, date: '2026-11-20', count: 2, unit: 'months' });
+  assert.equal(prepay.invoice.payments.at(-1).amount, 1200, 'the amount typed is the amount recorded');
+  assert.equal(prepay.invoice.payments.at(-1).reference, 'Pre-payment');
   const longBack = await api('POST', `/api/rentals/${longRental.id}/return`, { returnDate: '2027-03-31T10:00', endMileage: 50 });
   assert.equal(invoiceTotals(longBack.invoice).total, 3000);
   assert.equal(invoiceTotals(longBack.invoice).balance, 0);

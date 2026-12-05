@@ -5,7 +5,7 @@ import { data, byId, act, settings, isAdmin } from '../store.js';
 import { PageHeader, Card, Badge, Tabs, Search, Empty, FormModal, Field, Select, useForm, Link, go } from '../components/ui.jsx';
 import { money, num, fmtDate, matches, sortBy, carLabel, nowLocal, localDateTime, addDays, isOverdue, todayStr } from '../util.js';
 import { rentalDays, isBlocking, round2, bookingEnd, OPEN_RETURN, carClash, currentOutMileage } from '../../shared/calc.js';
-import { rentTotals, rentPrepaid, rentPeriodPrice, invTotals, customerAlerts, amountLeft } from '../finance.js';
+import { rentTotals, rentAccount, customerAlerts } from '../finance.js';
 import { RentalTable, Alerts } from './Cars.jsx';
 import { CustomerForm } from './Customers.jsx';
 import { LiveStatus, trackOf, trackerHint } from '../components/Live.jsx';
@@ -25,33 +25,12 @@ function suggestRate(car, days) {
 }
 
 function chargeLabel(r, t) {
+  const open = r.openEnded && r.status !== 'completed' ? ' (Open)' : '';
   if (r.rateMode === 'monthly') {
     const n = t.months;
-    return `${n} month${n === 1 ? '' : 's'} × ${money(r.monthlyRate)} / month`;
+    return `${n} month${n === 1 ? '' : 's'}${open} × ${money(r.monthlyRate)} / month`;
   }
-  return `${t.days} day${t.days === 1 ? '' : 's'} × ${money(r.dailyRate)}`;
-}
-
-function periodLabel(p) {
-  if (p.whole) return 'whole rental';
-  if (!p.count) return money(p.amount);
-  const unit = p.unit === 'months' ? 'month' : 'day';
-  return `${p.count} ${unit}${p.count === 1 ? '' : 's'} · ${money(p.amount)}`;
-}
-
-/** Pre-paid period, paid-through date and next payment, as definition-list rows. */
-function PrepaidRows({ r, showNext = true }) {
-  const p = rentPrepaid(r);
-  if (!p) return null;
-  const closed = r.status === 'completed' || r.status === 'cancelled';
-  return (
-    <>
-      <dt>Pre-paid</dt><dd>{periodLabel(p)}</dd>
-      {!p.whole && p.paid > p.amount + 0.004 && <><dt>Paid so far</dt><dd>{money(p.paid)}</dd></>}
-      {!p.whole && <><dt>Paid until</dt><dd>{p.full ? 'End of rental' : fmtDate(p.paidThrough)}</dd></>}
-      {showNext && r.openEnded && !p.full && !closed && <><dt>Next payment</dt><dd class={new Date(p.paidThrough) < new Date() ? 'neg' : ''}>{fmtDate(p.paidThrough)} · {money(p.nextAmount)} {p.nextDays === 30 ? 'for 1 month' : `for ${p.nextDays} day${p.nextDays === 1 ? '' : 's'}`}</dd></>}
-    </>
-  );
+  return `${t.days} day${t.days === 1 ? '' : 's'}${open} × ${money(r.dailyRate)}`;
 }
 
 function defaultStart() {
@@ -77,9 +56,6 @@ export function RentalForm({ rental, preset = {}, onClose }) {
   const days = openReturn ? 0 : rentalDays(f.v.startDate, f.v.endDate, s.graceHours);
 
   const monthly = f.v.rateMode === 'monthly';
-  const prepaidUnit = f.v.prepaidUnit || (monthly ? 'months' : 'days');
-  const formPlan = f.v.prepaid ? rentPrepaid({ ...f.v, prepaidUnit, status: rental?.status || 'reserved' }) : null;
-  const suggestedPrepaid =f.v.prepaid && +f.v.prepaidCount > 0 ? rentPrepaid({ ...f.v, prepaidUnit, prepaidAmount: null, status: 'reserved' })?.amount : 0;
   useEffect(() => {
     if (rateTouched || !car) return;
     if (monthly) f.set('monthlyRate', car.monthlyRate || 0);
@@ -154,26 +130,6 @@ export function RentalForm({ rental, preset = {}, onClose }) {
                   });
                 }} /> Return date not set</span>
               </Field>
-              <Field label="Payment" span="2">
-                <span class="check"><input type="checkbox" {...f.bind('prepaid', 'checkbox')} /> Pre-paid</span>
-                <span class="field-hint">Leave both empty if the whole rental is pre-paid. The pre-paid amount is recorded on the invoice: at check-out for a known return, when the car comes back for an open return. Later payments on the invoice move the next payment date. A month is 30 days.</span>
-              </Field>
-              {f.v.prepaid && (
-                <Field label="Pre-paid for" span="2">
-                  <div class="inline">
-                    <input type="number" min="1" step="1" class="w-amt" placeholder="Whole rental" value={f.v.prepaidCount ?? ''} onInput={(e) => f.set('prepaidCount', e.currentTarget.value)} />
-                    <div class="seg" role="group" aria-label="Pre-paid unit">
-                      <button type="button" class={prepaidUnit === 'days' ? 'on' : ''} onClick={() => f.set('prepaidUnit', 'days')}>Days</button>
-                      <button type="button" class={prepaidUnit === 'months' ? 'on' : ''} onClick={() => f.set('prepaidUnit', 'months')}>Months</button>
-                    </div>
-                  </div>
-                </Field>
-              )}
-              {f.v.prepaid && (
-                <Field label="Amount pre-paid" span="2" hint="The money the customer paid in advance. Leave empty to use the rate × the period.">
-                  <input type="number" step="0.01" min="0" class="w-amt" placeholder={suggestedPrepaid ? String(suggestedPrepaid) : 'Whole rental'} value={f.v.prepaidAmount ?? ''} onInput={(e) => f.set('prepaidAmount', e.currentTarget.value)} />
-                </Field>
-              )}
               <Field label="Car *" span="2" hint="Cars already booked for these dates are disabled."><Select required placeholder="Select car…" options={carOptions} {...f.bind('carId')} /></Field>
               <Field label="Billing" span="2">
                 <div class="seg" role="group" aria-label="Billing">
@@ -218,7 +174,6 @@ export function RentalForm({ rental, preset = {}, onClose }) {
             <h4>Summary</h4>
             {car && <p class="muted sm">{carLabel(car)}</p>}
             {openReturn && <p class="muted sm">No return date. {monthly ? `Charged ${money(f.v.monthlyRate || 0)} per month while the car is out.` : `Charged ${money(f.v.dailyRate || 0)} for each day the car is out.`}</p>}
-            {f.v.prepaid && <dl class="kv tight"><PrepaidRows r={{ ...f.v, prepaidUnit, status: rental?.status || 'reserved' }} showNext={false} /></dl>}
             {!openReturn && <dl class="kv tight">
               <dt>{chargeLabel(f.v, t)}</dt><dd>{money(t.base)}</dd>
               {t.extras > 0 && <><dt>Extras</dt><dd>{money(t.extras)}</dd></>}
@@ -228,12 +183,7 @@ export function RentalForm({ rental, preset = {}, onClose }) {
             </dl>}
             {!openReturn && <div class="summary-total"><span>Estimated total</span><strong>{money(t.total)}</strong></div>}
             {+f.v.deposit > 0 && <p class="muted sm">+ {money(f.v.deposit)} refundable deposit</p>}
-            {formPlan && !formPlan.whole && !openReturn && round2(t.total - formPlan.amount) > 0.004 && (
-              <div class="summary-total"><span>Next payment due {fmtDate(f.v.endDate)}</span><strong>{money(round2(t.total - formPlan.amount))}</strong></div>
-            )}
-            {formPlan && openReturn && !formPlan.full && (
-              <div class="summary-total"><span>Next payment due {fmtDate(formPlan.paidThrough)} ({monthly ? 'monthly' : 'daily'})</span><strong>{money(formPlan.nextAmount)}</strong></div>
-            )}
+            <p class="muted sm">Money paid upfront is recorded on the rental with “Add pre-payment”. The rest is settled when the car comes back.</p>
           </aside>
         </div>
       </FormModal>
@@ -347,41 +297,31 @@ function SwitchForm({ rental, onClose }) {
 }
 
 function PrepayForm({ rental, onClose }) {
-  const plan = rentPrepaid(rental);
-  const f = useForm({ count: 1, unit: plan && !plan.whole ? plan.unit : rental.rateMode === 'monthly' ? 'months' : 'days', amount: '', date: todayStr(), method: settings.value.paymentMethods?.[0] || 'Cash', collectedBy: '', collectedAt: '' });
-  const suggested = rentPeriodPrice(rental, f.v.count, f.v.unit);
-  const amount = f.v.amount === '' ? suggested : +f.v.amount || 0;
-  // Where the paid-until date lands after this payment
-  const after = plan && !plan.whole
-    ? rentPrepaid({ ...rental, prepaidAmount: plan.amount + amount })
-    : rentPrepaid({ ...rental, prepaid: true, prepaidCount: f.v.count, prepaidUnit: f.v.unit, prepaidAmount: amount });
+  const now = rentAccount(rental);
+  const f = useForm({ amount: '', date: todayStr(), method: settings.value.paymentMethods?.[0] || 'Cash', collectedBy: '', collectedAt: '' });
+  const amount = +f.v.amount || 0;
   const save = async () => {
     if (await act(() => api.post(`/api/rentals/${rental.id}/prepay`, f.v), 'Pre-payment added')) onClose();
   };
   return (
     <FormModal title={`Add pre-payment · ${rental.number}`} onClose={onClose} onSubmit={save} submitLabel="Add pre-payment">
       <div class="grid g2">
-        <Field label="Paid for *">
-          <div class="inline">
-            <input type="number" min="1" step="1" required class="w-amt" {...f.bind('count')} />
-            <div class="seg" role="group" aria-label="Unit">
-              <button type="button" class={f.v.unit === 'days' ? 'on' : ''} onClick={() => f.set('unit', 'days')}>Days</button>
-              <button type="button" class={f.v.unit === 'months' ? 'on' : ''} onClick={() => f.set('unit', 'months')}>Months</button>
-            </div>
-          </div>
-        </Field>
-        <Field label="Amount" hint="Empty = the rate × the period"><input type="number" step="0.01" min="0" placeholder={String(suggested)} {...f.bind('amount')} /></Field>
+        <Field label="Amount *" hint="The money the customer is paying now"><input type="number" step="0.01" min="0.01" required class="w-amt" {...f.bind('amount')} /></Field>
         <Field label="Date"><DateInput {...f.bind('date')} /></Field>
         <Field label="Method"><Select options={settings.value.paymentMethods?.length ? settings.value.paymentMethods : ['Cash']} {...f.bind('method')} /></Field>
+        <span />
         <CollectedFields f={f} />
       </div>
-      {after && <p class="muted">{plan && !plan.full && !plan.whole && <>Paid until now: {fmtDate(plan.paidThrough)}. </>}
-        {after.full ? 'This covers the rest of the rental.' : <>After this payment: paid until <strong>{fmtDate(after.paidThrough)}</strong>, next payment {money(after.nextAmount)}.</>}</p>}
+      <dl class="kv tight">
+        <dt>Total{now.open ? ' so far' : ''}</dt><dd>{money(now.total)}</dd>
+        <dt>Paid</dt><dd>{money(round2(now.paid + amount))}</dd>
+        <dt>Balance</dt><dd>{money(Math.max(0, round2(now.total - now.paid - amount)))}</dd>
+      </dl>
     </FormModal>
   );
 }
 
-const QUICK_CHARGES =['Fuel refill', 'Cleaning', 'Damage', 'Late return', 'Traffic fine', 'Tolls'];
+const QUICK_CHARGES = ['Fuel refill', 'Cleaning', 'Damage', 'Late return', 'Tolls'];
 
 function ReturnForm({ rental, onClose }) {
   const car = byId('cars', rental.carId);
@@ -391,9 +331,9 @@ function ReturnForm({ rental, onClose }) {
   const f = useForm({ returnDate: nowLocal(), endMileage: suggested, fuelIn: rental.fuelOut || 'Full', conditionIn: '', damageNotes: '', extraCharges: [], depositRefunded: true });
   const charges = f.v.extraCharges;
   const setCharge = (i, k, val) => f.set('extraCharges', charges.map((c, j) => (j === i ? { ...c, [k]: val } : c)));
-  // Traffic fines already charged to this rental stay on the bill
-  const fineCharges = (rental.extraCharges || []).filter((c) => c.fineId);
-  const t = rentTotals({ ...rental, ...f.v, extraCharges: [...fineCharges, ...charges], status: 'completed' });
+  // Damage already paid on this rental stays on the bill
+  const keptCharges = (rental.extraCharges || []).filter((c) => c.damageId);
+  const t = rentTotals({ ...rental, ...f.v, extraCharges: [...keptCharges, ...charges], status: 'completed' });
   const planned = rentalDays(rental.startDate, rental.endDate, settings.value.graceHours);
   const save = async () => {
     const res = await act(() => api.post(`/api/rentals/${rental.id}/return`, f.v), 'Car returned · invoice ready');
@@ -412,7 +352,7 @@ function ReturnForm({ rental, onClose }) {
             <Field label="New damage" span="2"><textarea rows="2" placeholder="Leave empty if none" {...f.bind('damageNotes')} /></Field>
           </div>
           <h4 class="form-section">Extra charges</h4>
-          {fineCharges.map((c) => <div class="inline line-row"><span class="grow">{c.description}</span><strong>{money(c.amount)}</strong></div>)}
+          {keptCharges.map((c) => <div class="inline line-row"><span class="grow">{c.description}</span><strong>{money(c.amount)}</strong></div>)}
           {charges.map((c, i) => (
             <div class="inline line-row">
               <input placeholder="Description" value={c.description} onInput={(e) => setCharge(i, 'description', e.currentTarget.value)} />
@@ -452,11 +392,8 @@ export function RentalDetail({ id }) {
   const car = byId('cars', r.carId);
   const cust = byId('customers', r.customerId);
   const inv = r.invoiceId && byId('invoices', r.invoiceId);
-  const it = inv && invTotals(inv);
-  const t = rentTotals(r);
+  const t = rentAccount(r);
   const s = settings.value;
-  const plan = isBlocking(r) ? rentPrepaid(r) : null;
-  const nextDue = plan && r.openEnded && !plan.full ? ` · next payment ${fmtDate(plan.paidThrough)} (${money(plan.nextAmount)})` : '';
   const switched = (r.switches || []).map((s) => `${vehicleName(s.fromCarId)} → ${vehicleName(s.toCarId)}`).join(', then ');
   // While the car is out, the GPS odometer shows how far the customer has driven so far
   const live = r.status === 'active' && car && trackOf(car.id);
@@ -484,7 +421,7 @@ export function RentalDetail({ id }) {
   return (
     <>
       <div class="crumbs"><Link href="/rentals">Rentals</Link> / {r.number}</div>
-      <PageHeader title={<>Rental {r.number} <RentalBadgeInline r={r} /></>} sub={`${fmtDate(r.startDate)} → ${r.openEnded && r.status !== 'completed' ? 'Open return' : fmtDate(r.returnDate || r.endDate)} · ${r.openEnded && r.status !== 'completed' ? (r.status === 'active' ? `${t.days} day${t.days === 1 ? '' : 's'} so far` : 'billed for the days out') : `${t.days} day${t.days === 1 ? '' : 's'}`}${r.rateMode === 'monthly' ? ` · ${t.months} month${t.months === 1 ? '' : 's'}` : ''}${r.prepaid ? ' · pre-paid' : ''}${switched ? ` · switched from ${switched}` : ''}${nextDue}`}>
+      <PageHeader title={<>Rental {r.number} <RentalBadgeInline r={r} /></>} sub={`${fmtDate(r.startDate)} → ${r.openEnded && r.status !== 'completed' ? 'Open return' : fmtDate(r.returnDate || r.endDate)} · ${r.openEnded && r.status !== 'completed' ? (r.status === 'active' ? `${t.days} day${t.days === 1 ? '' : 's'} so far` : 'billed for the days out') : `${t.days} day${t.days === 1 ? '' : 's'}`}${r.rateMode === 'monthly' ? ` · ${t.months} month${t.months === 1 ? '' : 's'}` : ''}${r.prepaid ? ' · pre-paid' : ''}${switched ? ` · switched from ${switched}` : ''}`}>
         {r.status === 'reserved' && <button class="btn primary" onClick={() => setModal('out')}>Check out car</button>}
         {r.status === 'active' && <button class="btn primary" onClick={() => setModal('in')}>Return car</button>}
         {r.status === 'active' && <button class="btn" onClick={() => setModal('switch')}>Switch car</button>}
@@ -523,10 +460,11 @@ export function RentalDetail({ id }) {
             {(r.extraCharges || []).map((c) => <><dt>{c.description}</dt><dd>{money(c.amount)}</dd></>)}
             {t.discount > 0 && <><dt>Discount</dt><dd>−{money(t.discount)}</dd></>}
             {t.tax > 0 && <><dt>VAT ({t.taxRate}%)</dt><dd>{money(t.tax)}</dd></>}
+            {r.status === 'completed' && Math.abs(t.total - t.rentalTotal) > 0.004 && <><dt>Changed on invoice</dt><dd>{t.total > t.rentalTotal ? '+' : '−'}{money(Math.abs(t.total - t.rentalTotal))}</dd></>}
             <dt><strong>Total</strong></dt><dd><strong>{money(t.total)}</strong></dd>
-<PrepaidRows r={r} />
-            {+r.deposit > 0 && <><dt>Deposit</dt><dd>{money(r.deposit)}{r.status === 'completed' ? (r.depositRefunded ? ' · refunded' : ' · held') : ''}</dd></>}
-            {it && <><dt>Paid</dt><dd>{money(it.paid)}</dd><dt>Balance</dt><dd class={(r.prepaid && !r.openEnded ? amountLeft(r) : it.balance) > 0 ? 'neg' : ''}>{money(r.prepaid && !r.openEnded ? amountLeft(r) : it.balance)}</dd></>}
+            <dt>Paid</dt><dd>{money(t.paid)}</dd>
+            <dt>Balance</dt><dd class={t.balance > 0 ? 'neg' : ''}><strong>{money(t.balance)}</strong></dd>
+            {+r.deposit > 0 && <><dt>Deposit</dt><dd>{money(r.deposit)}{r.status === 'completed' ? (r.depositRefunded ? ' · refunded' : ' · held') : ' · refundable'}</dd></>}
           </dl>
         </Card>
       </div>
@@ -596,11 +534,7 @@ function Contract({ r, car, cust, t }) {
           <tr><th>{r.rateMode === 'monthly' ? 'Monthly rate' : 'Daily rate'}</th><td>{r.rateMode === 'monthly' ? `${money(r.monthlyRate)} / month` : money(r.dailyRate)}</td><th>Km limit</th><td>{+r.kmLimitPerDay ? `${r.kmLimitPerDay} km/day, ${money(r.extraKmRate)} per extra km` : 'Unlimited'}</td></tr>
           <tr><th>Extras</th><td colspan="3">{(r.extras || []).map((e) => e.name).join(', ') || 'None'}</td></tr>
           <tr><th>Estimated total</th><td>{money(t.total)}</td><th>Deposit</th><td>{money(r.deposit)}</td></tr>
-          {r.prepaid && (() => {
-            const p = rentPrepaid(r);
-            const until = p.whole || p.full ? 'End of rental' : fmtDate(p.paidThrough);
-            return <tr><th>Pre-paid</th><td>{periodLabel(p)}</td><th>{r.openEnded && !p.full && !p.whole ? 'Next payment' : 'Paid until'}</th><td>{r.openEnded && !p.full && !p.whole ? `${fmtDate(p.paidThrough)} · ${money(p.nextAmount)}` : until}</td></tr>;
-          })()}
+          <tr><th>Paid</th><td>{money(t.paid)}</td><th>Balance</th><td>{money(t.balance)}</td></tr>
           {(r.switches || []).map((s) => <tr><th>Switched</th><td colspan="3">{fmtDate(s.at)} · {vehicleName(s.fromCarId)} → {vehicleName(s.toCarId)}</td></tr>)}
           <tr><th>Condition</th><td colspan="3">{r.conditionOut || ' '}</td></tr>
         </tbody>

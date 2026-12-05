@@ -70,16 +70,15 @@ export function OdometerForm({ car, onClose }) {
 
 const SOURCES = {
   checkout: 'Pick-up', return: 'Return', switch_in: 'Switch · car back', switch_out: 'Switch · car out',
-  maintenance: 'Garage', expense: 'Fuel / expense', manual: 'Reading', gps: 'GPS', obd: 'GPS · OBD', fine: 'Traffic fine',
+  maintenance: 'Garage', expense: 'Fuel / expense', manual: 'Reading', gps: 'GPS', obd: 'GPS · OBD',
 };
 
 function refLink(row) {
   if (row.refType === 'rental') { const r = byId('rentals', row.refId); return r ? <Link href={`/rentals/${r.id}`}>{r.number}</Link> : null; }
-  if (row.refType === 'fine') return <Link href="/fines">{row.reference || 'Fine'}</Link>;
   return null;
 }
 
-/** Every odometer reading, GPS sample and fine of a car, newest first. */
+/** Every odometer reading and GPS sample of a car, newest first. */
 export function MileageHistory({ car }) {
   const [rows, setRows] = useState(null);
   const [gps, setGps] = useState(true);
@@ -88,15 +87,11 @@ export function MileageHistory({ car }) {
   useEffect(() => { load(); }, [car.id, car.mileage]);
   if (error) return <Empty>{error}</Empty>;
   if (!rows) return <Empty>Loading…</Empty>;
-  const fines = (data.value.fines || []).filter((x) => x.carId === car.id).map((x) => ({
-    id: `fine-${x.id}`, at: new Date(x.at).toISOString(), km: x.km, source: 'fine', refType: 'fine', reference: x.reference,
-    note: [x.violation, x.kmNote ? 'estimated' : ''].filter(Boolean).join(' · '), address: x.location,
-  }));
-  const all = [...rows, ...fines].filter((r) => gps || (r.source !== 'gps' && r.source !== 'obd')).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const all = rows.filter((r) => gps || (r.source !== 'gps' && r.source !== 'obd')).sort((a, b) => String(b.at).localeCompare(String(a.at)));
   // Distance since the row below (the earlier one)
   const withDelta = all.map((r, i) => {
-    const prev = all.slice(i + 1).find((p) => p.km != null && p.source !== 'fine');
-    return { ...r, delta: r.km != null && prev && r.source !== 'fine' ? r.km - prev.km : null };
+    const prev = all.slice(i + 1).find((p) => p.km != null);
+    return { ...r, delta: r.km != null && prev ? r.km - prev.km : null };
   });
   const since = (days) => {
     const cut = new Date(Date.now() - days * 864e5).toISOString();
@@ -121,7 +116,7 @@ export function MileageHistory({ car }) {
         <tbody>{withDelta.map((r) => (
           <tr class={r.source === 'gps' || r.source === 'obd' ? 'quiet' : ''}>
             <td class="nowrap">{fmtDateTime(r.at)}</td>
-            <td class="r nowrap">{r.km == null ? '—' : `${r.source === 'fine' ? '≈ ' : ''}${num(Math.round(r.km * 10) / 10)} km`}</td>
+            <td class="r nowrap">{r.km == null ? '—' : `${num(Math.round(r.km * 10) / 10)} km`}</td>
             <td class="r nowrap">{r.delta == null ? '' : `${r.delta >= 0 ? '+' : ''}${num(Math.round(r.delta * 10) / 10)}`}</td>
             <td><span class={`src ${r.source}`}>{SOURCES[r.source] || r.source}</span> {refLink(r)}</td>
             <td>{r.note || ''}{r.createdBy && r.createdBy !== 'SOFTRASYS' && <span class="muted sm"> · {r.createdBy}</span>}</td>

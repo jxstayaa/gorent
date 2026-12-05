@@ -1,13 +1,28 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { api } from '../api.js';
 import { data, byId, act, settings, isAdmin } from '../store.js';
 import { PageHeader, Card, Search, Empty, FormModal, Field, Select, useForm, Link } from '../components/ui.jsx';
 import { DateInput, DateTimeInput } from '../components/DateTimeInput.jsx';
 import { money, fmtDate, fmtDateTime, matches, sortBy, carLabel, nowLocal, todayStr } from '../util.js';
-import { usePlacement } from './Fines.jsx';
+import { CollectedFields } from './Staff.jsx';
+
+/** Who had the car and the odometer at that moment, as the server works it out. */
+export function usePlacement(carId, at) {
+  const [place, setPlace] = useState(null);
+  useEffect(() => {
+    setPlace(null);
+    if (!carId || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(at || '')) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      api.get(`/api/cars/${carId}/km-at?at=${encodeURIComponent(at)}`).then((p) => live && setPlace(p)).catch(() => {});
+    }, 250);
+    return () => { live = false; clearTimeout(timer); };
+  }, [carId, at]);
+  return place;
+}
 
 export function DamageForm({ item, preset = {}, onClose }) {
-  const f = useForm(item ? { ...item } : { at: nowLocal(), paidOn: todayStr(), method: settings.value.paymentMethods?.[0] || 'Cash', description: '', amount: '', outside: false, payerName: '', payerPhone: '', ...preset });
+  const f = useForm(item ? { ...item } : { at: nowLocal(), paidOn: todayStr(), method: settings.value.paymentMethods?.[0] || 'Cash', description: '', amount: '', outside: false, payerName: '', payerPhone: '', collectedBy: '', collectedAt: '', ...preset });
   const place = usePlacement(f.v.outside ? '' : f.v.carId, f.v.outside ? '' : f.v.at);
   const rental = !f.v.outside && place?.rentalId && byId('rentals', place.rentalId);
   const save = async () => {
@@ -37,6 +52,7 @@ export function DamageForm({ item, preset = {}, onClose }) {
           <Field label="Money received *" hint="What they handed over"><input type="number" step="0.01" min="0" required {...f.bind('amount')} /></Field>
           <Field label="Paid on"><DateInput required {...f.bind('paidOn')} /></Field>
           <Field label="Method"><Select options={settings.value.paymentMethods?.length ? settings.value.paymentMethods : ['Cash']} {...f.bind('method')} /></Field>
+          <CollectedFields f={f} />
           <Field label="Notes" span="2"><textarea rows="2" {...f.bind('notes')} /></Field>
         </div>
         <aside class="summary">
@@ -74,7 +90,7 @@ export function DamageTable({ rows, onEdit, hideCar }) {
             <td>{x.outside
               ? <>{x.payerName || cust?.name || 'Someone from outside'}<div class="muted sm">Outside{x.payerPhone ? ` · ${x.payerPhone}` : ''}</div></>
               : cust ? <><Link href={`/customers/${cust.id}`}>{cust.name}</Link>{r && <div class="sm"><Link href={`/rentals/${r.id}`}>{r.number}</Link></div>}</> : '—'}</td>
-            <td class="r nowrap">{money(x.amount)}{x.method && <div class="muted sm">{x.method}</div>}</td>
+            <td class="r nowrap">{money(x.amount)}{x.method && <div class="muted sm">{x.method}</div>}{x.collectedBy && <div class="sm"><Link href={`/employees/${encodeURIComponent(x.collectedBy)}`}>Collected by {x.collectedBy}</Link></div>}</td>
             <td class="nowrap">{fmtDate(x.paidOn)}</td>
             <td class="r nowrap">{isAdmin.value && <button class="btn sm ghost danger" onClick={() => remove(x)}>Delete</button>}</td>
           </tr>

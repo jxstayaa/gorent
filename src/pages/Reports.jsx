@@ -4,8 +4,9 @@ import { data, byId, settings } from '../store.js';
 import { PageHeader, Card, DateRange, Link, Select } from '../components/ui.jsx';
 import { money, moneyAmount, num, sortBy, inRange, downloadFile, toCsv, todayStr, fmtDate, localDate } from '../util.js';
 import { LBP_PER_USD, toUsd } from '../../shared/currency.js';
-import { revenueIn, revenueRows, collectedIn, maintenanceCostIn, expensesIn, carFinancials, invTotals, rentPrepaid } from '../finance.js';
+import { revenueIn, revenueRows, collectedIn, maintenanceCostIn, expensesIn, carFinancials, invTotals, rentAccount } from '../finance.js';
 import { agencyExpenses } from '../../shared/reporting.js';
+import { round2 } from '../../shared/calc.js';
 
 const lbp = (n) => moneyAmount(n, 'LBP');
 const RATE_NOTE = `L.L converted at ${num(LBP_PER_USD)} L.L = 1 US$`;
@@ -212,14 +213,13 @@ export function Reports() {
     return { ...m, revenue: revenueIn(lo, hi, matchesCar), costs: maintenanceCostIn(lo, hi, matchesCar, cur) + expensesIn(lo, hi, matchesCar, cur) };
   });
 
-  // Cars out right now: how long since pick-up, the booked return and how far they have paid.
+  // Cars out right now: how long since pick-up, the booked return, what they paid and what they still owe.
   const today = todayStr();
   const outNow = sortBy(d.rentals.filter((r) => r.status === 'active' && matchesCar(r)).map((r) => {
     const open = r.openEnded || !r.endDate || String(r.endDate).startsWith('9999');
     const out = elapsed(r.startDate);
     const daysLeft = open ? null : Math.round((new Date(`${String(r.endDate).slice(0, 10)}T00:00`) - new Date(`${today}T00:00`)) / 864e5);
-    const plan = rentPrepaid(r);
-    return { r, car: byId('cars', r.carId), customer: byId('customers', r.customerId), out, open, daysLeft, plan };
+    return { r, car: byId('cars', r.carId), customer: byId('customers', r.customerId), out, open, daysLeft, account: rentAccount(r) };
   }), (x) => x.out.days, -1);
 
   const perCarRows = d.cars.filter((c) => !carId || c.id === carId).map((c) => {
@@ -257,6 +257,22 @@ export function Reports() {
   const cats = sortCats(byCat.USD);
   const catsLbp = sortCats(byCat.LBP);
   const total = (rows) => rows.reduce((s, [, v]) => s + v, 0);
+
+  // Employees: only accounts that were closed in the period count here. What is still open stays on the Employees page.
+  const pair = (a) => (merged ? money(round2((a?.USD || 0) + toUsd(a?.LBP || 0, 'LBP'))) : [(a?.USD || !a?.LBP) && money(a?.USD || 0), a?.LBP && lbp(a.LBP)].filter(Boolean).join(' · '));
+  const addPair = (x, y) => ({ USD: round2((x.USD || 0) + (y?.USD || 0)), LBP: round2((x.LBP || 0) + (y?.LBP || 0)) });
+  const closedByEmployee = new Map();
+  for (const st of d.staffSettlements || []) {
+    if (!inRange(localDate(new Date(st.closedAt)), from, to)) continue;
+    const row = closedByEmployee.get(st.person) || { person: st.person, closings: 0, collected: { USD: 0, LBP: 0 }, paid: { USD: 0, LBP: 0 }, last: '' };
+    row.closings += 1;
+    row.collected = addPair(row.collected, st.collected);
+    row.paid = addPair(row.paid, st.paid);
+    if (st.closedAt > row.last) row.last = st.closedAt;
+    closedByEmployee.set(st.person, row);
+  }
+  const employeeRows = sortBy([...closedByEmployee.values()], (x) => x.person);
+  const employeeTotal = employeeRows.reduce((t, x) => ({ collected: addPair(t.collected, x.collected), paid: addPair(t.paid, x.paid) }), { collected: { USD: 0, LBP: 0 }, paid: { USD: 0, LBP: 0 } });
 
   const custRev = {};
   for (const x of revenueRows(from, to)) if (matchesCar(x) && x.customerId) custRev[x.customerId] = (custRev[x.customerId] || 0) + x.amount;
@@ -386,9 +402,8 @@ export function Reports() {
 
       <Card title={`Cars out now (${outNow.length})`} actions={<span class="muted sm">From pick-up until today, {fmtDate(today)}</span>} flush class="car-table out-now">
         {outNow.length ? <div class="table-wrap"><table>
-          <thead><tr><th>Customer</th><th>Car</th><th>Rental</th><th>Picked up</th><th class="r">Had it for</th><th>Booked return</th><th class="r">Time left</th><th>Paid until</th></tr></thead>
+          <thead><tr><th>Customer</th><th>Car</th><th>Rental</th><th>Picked up</th><th class="r">Had it for</th><th>Booked return</th><th class="r">Time left</th><th class="r">Paid</th><th class="r">Balance</th></tr></thead>
           <tbody>{outNow.map((x) => {
-            const paidLate = x.plan && !x.plan.whole && !x.plan.full && x.plan.paidThrough && String(x.plan.paidThrough).slice(0, 10) < today;
             return <tr>
               <td>{x.customer ? <Link href={`/customers/${x.customer.id}`}>{x.customer.name}</Link> : '—'}</td>
               <td><Link href={`/cars/${x.r.carId}`}><strong class="plate">{x.car?.plate || '—'}</strong></Link><div class="muted sm">{x.car ? `${x.car.make} ${x.car.model}` : ''}</div></td>
@@ -397,7 +412,8 @@ export function Reports() {
               <td class="r"><strong>{plural(x.out.days, 'day')}</strong>{x.out.months > 0 && <div class="alt-amount">{x.out.label}</div>}</td>
               <td>{x.open ? <span class="muted">Open, no return date</span> : fmtDate(x.r.endDate)}</td>
               <td class={`r ${x.daysLeft != null && x.daysLeft < 0 ? 'neg' : ''}`}>{x.daysLeft == null ? '—' : x.daysLeft < 0 ? `${plural(-x.daysLeft, 'day')} overdue` : x.daysLeft === 0 ? 'Due today' : `${plural(x.daysLeft, 'day')} left`}</td>
-              <td class={paidLate ? 'neg' : ''}>{!x.plan ? '—' : x.plan.whole || x.plan.full ? 'Paid to the end' : <>{fmtDate(x.plan.paidThrough)}{paidLate && <div class="alt-amount neg">payment late</div>}</>}</td>
+              <td class="r">{money(x.account.paid)}</td>
+              <td class={`r ${x.account.balance > 0.004 ? 'neg' : ''}`}>{money(x.account.balance)}</td>
             </tr>;
           })}</tbody>
         </table></div> : <p class="empty">No cars are out right now.</p>}
@@ -420,6 +436,23 @@ export function Reports() {
             : <p class="empty">No revenue in this period.</p>}
         </Card>
       </div>
+      {!selectedCar && (
+        <Card title="Employees · closed accounts" actions={<span class="muted sm">Accounts closed in this period. Open amounts are on the <Link href="/employees">Employees</Link> page.</span>} flush class="car-table">
+          {employeeRows.length ? <div class="table-wrap"><table>
+            <thead><tr><th>Employee</th><th class="r">Accounts closed</th><th class="r">Collected from customers</th><th class="r">Paid from pocket</th><th>Last closed</th></tr></thead>
+            <tbody>{employeeRows.map((x) => (
+              <tr>
+                <td><Link href={`/employees/${encodeURIComponent(x.person)}`}>{x.person}</Link></td>
+                <td class="r">{x.closings}</td>
+                <td class="r nowrap">{pair(x.collected)}</td>
+                <td class="r nowrap">{pair(x.paid)}</td>
+                <td class="nowrap">{fmtDate(x.last)}</td>
+              </tr>
+            ))}</tbody>
+            {employeeRows.length > 1 && <tfoot><tr><th>Total</th><th /><th class="r nowrap">{pair(employeeTotal.collected)}</th><th class="r nowrap">{pair(employeeTotal.paid)}</th><th /></tr></tfoot>}
+          </table></div> : <p class="empty">No employee account was closed in this period.</p>}
+        </Card>
+      )}
       <p class="print-only report-foot">{company} · {periodText} · Revenue net of VAT, rent counted when earned · {merged ? RATE_NOTE : 'US$ and L.L kept separate'}</p>
     </div>
   );

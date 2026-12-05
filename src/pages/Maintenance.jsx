@@ -46,7 +46,7 @@ export function MaintenanceForm({ item, preset = {}, onClose }) {
             <Select aria-label="Cost currency" options={[{ value: 'USD', label: 'US$' }, { value: 'LBP', label: 'L.L' }]} {...f.bind('currency')} />
           </div>
         </Field>
-        {(!!s.staff?.length || f.v.paidBy) ? <PaidByField f={f} /> : <span />}
+        {(!!data.value.employees?.length || f.v.paidBy) ? <PaidByField f={f} /> : <span />}
         <Field label="Next service date" hint="Updates the car when completed"><DateInput {...f.bind('nextServiceDate')} /></Field>
         <Field label="Next service at (km)"><input type="number" min="0" {...f.bind('nextServiceKm')} /></Field>
         <Field label="Description" span="3"><input placeholder="Work done, parts replaced…" {...f.bind('description')} /></Field>
