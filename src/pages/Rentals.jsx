@@ -4,13 +4,15 @@ import { api } from '../api.js';
 import { data, byId, act, settings, isAdmin } from '../store.js';
 import { PageHeader, Card, Badge, Tabs, Search, Empty, FormModal, Field, Select, useForm, Link, go } from '../components/ui.jsx';
 import { money, num, fmtDate, matches, sortBy, carLabel, nowLocal, localDateTime, addDays, isOverdue, todayStr } from '../util.js';
-import { rentalDays, isBlocking, round2, bookingEnd, OPEN_RETURN, carClash, currentOutMileage } from '../../shared/calc.js';
+import { rentalDays, isBlocking, round2, bookingEnd, OPEN_RETURN, carClash, currentOutMileage, isPaidByCustomer } from '../../shared/calc.js';
 import { rentTotals, rentAccount, customerAlerts } from '../finance.js';
 import { RentalTable, Alerts } from './Cars.jsx';
 import { CustomerForm } from './Customers.jsx';
 import { LiveStatus, trackOf, trackerHint } from '../components/Live.jsx';
 import { DamageForm, DamageTable } from './Damages.jsx';
 import { CollectedFields } from './Staff.jsx';
+import { MaintenanceForm } from './Maintenance.jsx';
+import { ExpenseForm } from './Expenses.jsx';
 
 /** Odometer to suggest for a car: its live (GPS) mileage, rounded to 0.1 km. */
 const liveKm = (car) => (car?.mileage == null ? '' : Math.round(+car.mileage * 10) / 10);
@@ -388,12 +390,21 @@ export function RentalDetail({ id }) {
   const r = byId('rentals', id);
   const [modal, setModal] = useState(null);
   const [damageEdit, setDamageEdit] = useState(null);
+  const [costEdit, setCostEdit] = useState(null);
   if (!r) return <Empty>Rental not found. <Link href="/rentals">Back</Link></Empty>;
   const car = byId('cars', r.carId);
   const cust = byId('customers', r.customerId);
   const inv = r.invoiceId && byId('invoices', r.invoiceId);
   const t = rentAccount(r);
   const s = settings.value;
+  // Costs the customer paid himself (a repair, fuel): taken off what he owes. "Paid" below is the money he handed over.
+  const byCustomer = ((inv && inv.status !== 'void' && inv.payments) || []).filter(isPaidByCustomer);
+  const cashPaid = round2(t.paid - byCustomer.reduce((sum, p) => sum + (+p.amount || 0), 0));
+  const costs = sortBy([
+    ...(data.value.maintenance || []).filter((m) => m.rentalId === r.id).map((m) => ({ kind: 'maintenance', row: m, date: m.date, what: [m.type, m.description].filter(Boolean).join(': '), amount: +m.cost || 0 })),
+    ...(data.value.expenses || []).filter((e) => e.rentalId === r.id).map((e) => ({ kind: 'expense', row: e, date: e.date, what: [e.category, e.description].filter(Boolean).join(': '), amount: +e.amount || 0 })),
+  ], (x) => x.date, -1);
+  const costPreset = { carId: r.carId, rentalId: r.id, byCustomer: true, currency: 'USD', date: todayStr() };
   const switched = (r.switches || []).map((s) => `${vehicleName(s.fromCarId)} → ${vehicleName(s.toCarId)}`).join(', then ');
   // While the car is out, the GPS odometer shows how far the customer has driven so far
   const live = r.status === 'active' && car && trackOf(car.id);
@@ -462,7 +473,8 @@ export function RentalDetail({ id }) {
             {t.tax > 0 && <><dt>VAT ({t.taxRate}%)</dt><dd>{money(t.tax)}</dd></>}
             {r.status === 'completed' && Math.abs(t.total - t.rentalTotal) > 0.004 && <><dt>Changed on invoice</dt><dd>{t.total > t.rentalTotal ? '+' : '−'}{money(Math.abs(t.total - t.rentalTotal))}</dd></>}
             <dt><strong>Total</strong></dt><dd><strong>{money(t.total)}</strong></dd>
-            <dt>Paid</dt><dd>{money(t.paid)}</dd>
+            {byCustomer.map((p) => <><dt>Less: {p.reference} <span class="muted sm">· paid by customer</span></dt><dd>−{money(p.amount)}</dd></>)}
+            <dt>Paid</dt><dd>{money(byCustomer.length ? cashPaid : t.paid)}</dd>
             <dt>Balance</dt><dd class={t.balance > 0 ? 'neg' : ''}><strong>{money(t.balance)}</strong></dd>
             {+r.deposit > 0 && <><dt>Deposit</dt><dd>{money(r.deposit)}{r.status === 'completed' ? (r.depositRefunded ? ' · refunded' : ' · held') : ' · refundable'}</dd></>}
           </dl>
@@ -492,6 +504,21 @@ export function RentalDetail({ id }) {
       <Card title="Damage paid" actions={(r.status === 'active' || r.status === 'completed') && <button class="btn sm" onClick={() => setModal('damage')}>Record payment</button>}>
         <DamageTable rows={sortBy((data.value.damages || []).filter((d) => d.rentalId === r.id), (d) => d.at, -1)} hideCar onEdit={setDamageEdit} />
       </Card>
+      <Card title="Costs the customer paid" actions={(r.status === 'active' || r.status === 'completed') && <>
+        <button class="btn sm" onClick={() => setModal('repair')}>Add repair</button>
+        <button class="btn sm" onClick={() => setModal('expense')}>Add expense</button>
+      </>}>
+        {costs.length ? <div class="table-wrap"><table>
+          <thead><tr><th>Date</th><th>Cost</th><th class="r">Taken off</th></tr></thead>
+          <tbody>{costs.map((x) => (
+            <tr class="clickable" onClick={() => setCostEdit(x)}>
+              <td class="nowrap">{fmtDate(x.date)}</td>
+              <td>{x.what || '—'}<div class="muted sm">{x.kind === 'maintenance' ? 'Maintenance' : 'Expense'}</div></td>
+              <td class="r nowrap">−{money(x.amount)}</td>
+            </tr>
+          ))}</tbody>
+        </table></div> : <Empty>None. A repair or fuel the customer paid himself is added here and taken off what he owes.</Empty>}
+      </Card>
       {r.notes && <Card title="Notes"><p class="pre">{r.notes}</p></Card>}
 
       <Contract r={r} car={car} cust={cust} t={t} />
@@ -503,6 +530,10 @@ export function RentalDetail({ id }) {
       {modal === 'switch' && <SwitchForm rental={r} onClose={() => setModal(null)} />}
       {modal === 'damage' && <DamageForm preset={{ carId: r.carId, at: r.status === 'completed' ? (r.returnDate || r.endDate) : nowLocal() }} onClose={() => setModal(null)} />}
       {damageEdit && <DamageForm item={damageEdit} onClose={() => setDamageEdit(null)} />}
+      {modal === 'repair' && <MaintenanceForm preset={{ ...costPreset, status: 'completed', type: s.maintenanceTypes?.includes('Mechanical repair') ? 'Mechanical repair' : s.maintenanceTypes?.[0] || '' }} onClose={() => setModal(null)} />}
+      {modal === 'expense' && <ExpenseForm preset={{ ...costPreset, category: s.expenseCategories?.includes('Fuel') ? 'Fuel' : s.expenseCategories?.[0] || '', paymentMethod: '' }} onClose={() => setModal(null)} />}
+      {costEdit?.kind === 'maintenance' && <MaintenanceForm item={costEdit.row} onClose={() => setCostEdit(null)} />}
+      {costEdit?.kind === 'expense' && <ExpenseForm item={costEdit.row} onClose={() => setCostEdit(null)} />}
     </>
   );
 }
