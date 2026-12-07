@@ -6,7 +6,7 @@ import { moneyAmount, num, fmtDate, matches, sortBy, carLabel, todayStr, inRange
 import { carAlerts } from '../finance.js';
 import { Alerts } from './Cars.jsx';
 import { trackerHint } from '../components/Live.jsx';
-import { PaidByField, PaidByNote } from './Staff.jsx';
+import { PaidByField, PaidByNote, paidByText } from './Staff.jsx';
 
 export function MaintenanceForm({ item, preset = {}, onClose }) {
   const s = settings.value;
@@ -46,7 +46,7 @@ export function MaintenanceForm({ item, preset = {}, onClose }) {
             <Select aria-label="Cost currency" options={[{ value: 'USD', label: 'US$' }, { value: 'LBP', label: 'L.L' }]} {...f.bind('currency')} />
           </div>
         </Field>
-        {(!!data.value.employees?.length || f.v.paidBy) ? <PaidByField f={f} /> : <span />}
+        <PaidByField f={f} onCustomer={() => ({ status: 'completed' })} />
         <Field label="Next service date" hint="Updates the car when completed"><DateInput {...f.bind('nextServiceDate')} /></Field>
         <Field label="Next service at (km)"><input type="number" min="0" {...f.bind('nextServiceKm')} /></Field>
         <Field label="Description" span="3"><input placeholder="Work done, parts replaced…" {...f.bind('description')} /></Field>
@@ -78,7 +78,7 @@ export function Maintenance() {
   const setStatus = (m, status) => (status === 'completed' ? setEdit({ ...m, status: 'completed' }) : act(() => api.put(`/api/maintenance/${m.id}`, { status }), 'Status updated'));
   const exportCsv = () => downloadFile(`maintenance-${todayStr()}.csv`, toCsv([
     ['Date', 'Plate', 'Car', 'Type', 'Description', 'Status', 'Km', 'Vendor', 'Paid by', 'Cost', 'Currency'],
-    ...rows.map((m) => { const c = byId('cars', m.carId); return [m.date, c?.plate, c && `${c.make} ${c.model}`, m.type, m.description, m.status, m.mileage, m.vendor, m.paidBy || 'Company', m.cost, m.currency === 'LBP' ? 'L.L' : 'US$']; }),
+    ...rows.map((m) => { const c = byId('cars', m.carId); return [m.date, c?.plate, c && `${c.make} ${c.model}`, m.type, m.description, m.status, m.mileage, m.vendor, paidByText(m), m.cost, m.currency === 'LBP' ? 'L.L' : 'US$']; }),
   ]), 'text/csv');
 
   return (

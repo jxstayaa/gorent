@@ -13,7 +13,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { BackupError, createDb } from './db.js';
-import { rentalTotals, invoiceTotals, payableBalance, isBlocking, round2, bookingEnd, OPEN_RETURN, rentalSegments, carClash, currentOutMileage } from '../shared/calc.js';
+import { rentalTotals, invoiceTotals, payableBalance, isBlocking, round2, bookingEnd, OPEN_RETURN, rentalSegments, carClash, currentOutMileage, PAID_BY_CUSTOMER } from '../shared/calc.js';
 import { validateAgencyFile } from '../shared/files.js';
 import { kmAt, rentalAt } from '../shared/tracker.js';
 import { staffMember, staffPayments, staffCollections, paymentTotals } from '../shared/staff.js';
@@ -118,12 +118,12 @@ const SCHEMAS = {
     required: ['customerId', 'date'],
   },
   maintenance: {
-    fields: ['carId', 'type', 'description', 'date', 'mileage', 'cost', 'currency', 'vendor', 'status', 'nextServiceKm', 'nextServiceDate', 'notes', 'paidBy'],
+    fields: ['carId', 'type', 'description', 'date', 'mileage', 'cost', 'currency', 'vendor', 'status', 'nextServiceKm', 'nextServiceDate', 'notes', 'paidBy', 'rentalId'],
     numbers: ['mileage', 'cost', 'nextServiceKm'],
     required: ['carId', 'type', 'date'],
   },
   expenses: {
-    fields: ['date', 'category', 'carId', 'amount', 'currency', 'vendor', 'description', 'paymentMethod', 'reference', 'mileage', 'paidBy'],
+    fields: ['date', 'category', 'carId', 'amount', 'currency', 'vendor', 'description', 'paymentMethod', 'reference', 'mileage', 'paidBy', 'rentalId'],
     numbers: ['amount', 'mileage'],
     required: ['date', 'category', 'amount'],
   },
@@ -537,6 +537,72 @@ function saveAgencyFile(file) {
   return { fileName: parsed.name, mime: parsed.type, size: parsed.size, storedName, filePath: `uploads/${storedName}` };
 }
 
+// ---------------------------------------------------------------- costs the customer paid
+
+// The customer paid one of our costs himself (a repair, fuel) and it is taken off what he owes on the rental.
+// The cost stays a company cost (on the car, in profit); a matching non-cash payment on the rental's invoice
+// lowers his balance. The payment follows the cost: edit or delete the cost, never the payment.
+const COSTS = {
+  maintenance: { amount: (m) => m.cost, label: (m) => ['Maintenance', [m.type, m.description].filter(Boolean).join(': ')].filter(Boolean).join(' – '), page: 'Maintenance' },
+  expenses: { amount: (e) => e.amount, label: (e) => [e.category, e.description].filter(Boolean).join(': ') || 'Expense', page: 'Expenses' },
+};
+const costRef = (col, row) => `${col}:${row.id}`;
+
+/** Checked before anything changes, so a refusal leaves nothing half done. */
+function checkCustomerPaid(col, row, existing) {
+  if ('rentalId' in row) row.rentalId = String(row.rentalId || '').trim();
+  const m = { ...existing, ...row };
+  if (!m.rentalId) {
+    if (col === 'expenses' && m.paymentMethod === PAID_BY_CUSTOMER) row.paymentMethod = '';
+    return;
+  }
+  const r = find('rentals', m.rentalId) || fail(400, 'Rental not found');
+  if (!m.carId) fail(400, 'Pick the car the customer paid for');
+  if (!rentalSegments(r).some((s) => s.carId === m.carId)) fail(400, `${r.number} was not on this car`);
+  if (r.status !== 'active' && r.status !== 'completed') fail(400, `${r.number} is ${r.status === 'reserved' ? 'not picked up yet' : r.status}: there is no bill to take it off`);
+  const inv = r.invoiceId && find('invoices', r.invoiceId);
+  if (inv && inv.status === 'void') fail(400, `The invoice of ${r.number} is void`);
+  if (m.currency === 'LBP') fail(400, 'A cost the customer paid must be in US$');
+  if (!(+COSTS[col].amount(m) > 0)) fail(400, 'Enter what the customer paid');
+  if (col === 'maintenance' && m.status !== 'completed') fail(400, 'Mark it Completed: the customer already paid for the work');
+  if (existing?.settledId && existing.paidBy) fail(400, `This cost is in ${existing.paidBy}'s closed account and cannot be moved to the customer`);
+  row.paidBy = '';
+  if (col === 'expenses') row.paymentMethod = PAID_BY_CUSTOMER;
+}
+
+/** Remove the cost's payment from every invoice (when it moved rental, stopped being the customer's, or was deleted). */
+function dropCustomerPaid(col, row, keep = null) {
+  const ref = costRef(col, row);
+  for (const inv of D.invoices) {
+    if (inv === keep || !(inv.payments || []).some((p) => p.costRef === ref)) continue;
+    inv.payments = inv.payments.filter((p) => p.costRef !== ref);
+  }
+}
+
+/** Put the cost on the customer's rental bill as a non-cash payment, or take it off. */
+function syncCustomerPaid(col, row, user) {
+  const r = row.rentalId && find('rentals', row.rentalId);
+  if (!r) { row.rentalId = ''; dropCustomerPaid(col, row); return; }
+  const inv = (r.invoiceId && find('invoices', r.invoiceId)) || upsertRentalInvoice(r);
+  dropCustomerPaid(col, row, inv);
+  inv.payments ||= [];
+  const ref = costRef(col, row);
+  const fields = {
+    date: row.date, amount: round2(COSTS[col].amount(row)), method: PAID_BY_CUSTOMER, reference: COSTS[col].label(row),
+    costRef: ref, collectedBy: '', collectedAt: '',
+  };
+  const payment = inv.payments.find((p) => p.costRef === ref);
+  if (payment) Object.assign(payment, fields);
+  else inv.payments.push({ id: db.id(), ...fields, receivedBy: user?.name || null, createdAt: now() });
+}
+
+/** A payment that belongs to a cost is changed on that cost's page. */
+function refuseCostPayment(payment) {
+  if (!payment?.costRef) return;
+  const page = COSTS[payment.costRef.split(':')[0]]?.page || 'cost';
+  fail(400, `The customer paid this cost himself. Change or delete it on the ${page} page.`);
+}
+
 // ---------------------------------------------------------------- staff who pay for the company
 
 /** "Paid by" is empty (the company) or one of the staff in the settings. An old name already on the record may stay. */
@@ -680,13 +746,15 @@ const hooks = {
       if (!['scheduled', 'in_progress', 'completed'].includes(merged.status)) fail(400, 'Invalid status');
       if (merged.status === 'in_progress' && D.rentals.some((r) => r.carId === merged.carId && r.status === 'active')) fail(400, 'Car is currently rented – return it before starting maintenance');
       checkPaidBy(row, existing);
+      checkCustomerPaid('maintenance', row, existing);
     },
     after(row, existing, user) {
+      syncCustomerPaid('maintenance', row, user);
       applyMaintenanceToCar(row, user);
       syncCar(row.carId);
       if (existing && existing.carId !== row.carId) syncCar(existing.carId);
     },
-    afterDelete: (row) => { db.unlogKm('maintenance', row.id); syncCar(row.carId); },
+    afterDelete: (row) => { dropCustomerPaid('maintenance', row); db.unlogKm('maintenance', row.id); syncCar(row.carId); },
   },
   expenses: {
     before(row, existing) {
@@ -697,13 +765,16 @@ const hooks = {
       if (row.carId === '') row.carId = null;
       if (row.mileage != null && row.mileage < 0) fail(400, 'Odometer cannot be negative');
       checkPaidBy(row, existing);
+      checkCustomerPaid('expenses', row, existing);
     },
     after(row, before, user) {
+      syncCustomerPaid('expenses', row, user);
       db.unlogKm('expense', row.id);
       const car = row.carId && find('cars', row.carId);
       if (car && row.mileage != null) readOdometer(car, row.mileage, { at: row.date, source: 'expense', refType: 'expense', refId: row.id, note: [row.category, row.description].filter(Boolean).join(' · '), user });
     },
     afterDelete(row) {
+      dropCustomerPaid('expenses', row);
       db.unlogKm('expense', row.id);
     },
   },
@@ -1240,6 +1311,7 @@ route('DELETE', '/api/staffSettlements/:id', ({ params }) => {
 route('PUT', '/api/invoices/:id/payments/:pid', ({ params, body }) => {
   const inv = mustFind('invoices', params.id, 'Invoice');
   const payment = (inv.payments || []).find((p) => p.id === params.pid) || fail(404, 'Payment not found');
+  refuseCostPayment(payment);
   Object.assign(payment, collectedFields(body, payment));
   db.save();
   return inv;
@@ -1247,6 +1319,7 @@ route('PUT', '/api/invoices/:id/payments/:pid', ({ params, body }) => {
 
 route('DELETE', '/api/invoices/:id/payments/:pid', ({ params }) => {
   const inv = mustFind('invoices', params.id, 'Invoice');
+  refuseCostPayment((inv.payments || []).find((p) => p.id === params.pid));
   inv.payments = (inv.payments || []).filter((p) => p.id !== params.pid);
   db.save();
   return inv;

@@ -103,7 +103,19 @@ function migrate(database) {
   ensureEmployees(database);
   dropFines(database);
   ensureAccounts(database);
+  ensureCustomerPaidCosts(database);
   convertInvoiceDatesToDayFirst(database);
+}
+
+// A repair or fuel the customer paid himself, taken off his rental: the cost points at the rental (rental_id) and
+// the matching payment on the rental's invoice points back at the cost (cost_ref).
+function ensureCustomerPaidCosts(database) {
+  for (const table of ['maintenance', 'expenses']) {
+    const columns = database.prepare(`PRAGMA table_info(${table})`).all();
+    if (columns.length && !columns.some((c) => c.name === 'rental_id')) database.exec(`ALTER TABLE ${table} ADD COLUMN rental_id TEXT`);
+  }
+  const payments = database.prepare('PRAGMA table_info(payments)').all();
+  if (payments.length && !payments.some((c) => c.name === 'cost_ref')) database.exec('ALTER TABLE payments ADD COLUMN cost_ref TEXT');
 }
 
 // Loyal customers who rent all the time and pay "on account" every now and then. A payment on account is split
@@ -426,19 +438,19 @@ function load(database) {
       payments: (invoicePayments.get(row.id) || []).map((payment) => ({
         id: payment.id, date: payment.date, amount: payment.amount, method: str(payment.method),
         reference: str(payment.reference), receivedBy: payment.received_by, createdAt: payment.created_at,
-        collectedBy: str(payment.collected_by), collectedAt: str(payment.collected_at), settledId: payment.settled_id || '', accountPaymentId: payment.account_payment_id || '',
+        collectedBy: str(payment.collected_by), collectedAt: str(payment.collected_at), settledId: payment.settled_id || '', accountPaymentId: payment.account_payment_id || '', costRef: payment.cost_ref || '',
       })),
     })),
     maintenance: database.prepare('SELECT * FROM maintenance').all().map((row) => ({
       id: row.id, carId: row.car_id, type: row.type, description: str(row.description), date: row.date,
       mileage: row.mileage, cost: row.cost, currency: row.currency === 'LBP' ? 'LBP' : 'USD', vendor: str(row.vendor), status: row.status,
-      nextServiceKm: row.next_service_km, nextServiceDate: str(row.next_service_date), notes: str(row.notes), paidBy: str(row.paid_by), settledId: row.settled_id || '',
+      nextServiceKm: row.next_service_km, nextServiceDate: str(row.next_service_date), notes: str(row.notes), paidBy: str(row.paid_by), settledId: row.settled_id || '', rentalId: row.rental_id || '',
       createdAt: row.created_at, createdBy: row.created_by, updatedAt: row.updated_at,
     })),
     expenses: database.prepare('SELECT * FROM expenses').all().map((row) => ({
       id: row.id, date: row.date, category: row.category, carId: row.car_id, amount: row.amount,
       currency: row.currency === 'LBP' ? 'LBP' : 'USD', vendor: str(row.vendor), description: str(row.description), paymentMethod: str(row.payment_method),
-      reference: str(row.reference), mileage: row.mileage ?? null, paidBy: str(row.paid_by), settledId: row.settled_id || '', createdAt: row.created_at, createdBy: row.created_by,
+      reference: str(row.reference), mileage: row.mileage ?? null, paidBy: str(row.paid_by), settledId: row.settled_id || '', rentalId: row.rental_id || '', createdAt: row.created_at, createdBy: row.created_by,
     })),
     damages: database.prepare('SELECT * FROM damages').all().map((row) => ({
       id: row.id, carId: row.car_id, at: row.at, description: str(row.description), amount: row.amount,
@@ -567,25 +579,25 @@ function persist(database, data, extra) {
           idOf(item), invoice.id, position, nil(item.description), num(item.qty), num(item.unitPrice));
       });
       (invoice.payments || []).forEach((payment) => {
-        run('INSERT INTO payments (id, invoice_id, date, amount, method, reference, received_by, created_at, collected_by, collected_at, settled_id, account_payment_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        run('INSERT INTO payments (id, invoice_id, date, amount, method, reference, received_by, created_at, collected_by, collected_at, settled_id, account_payment_id, cost_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           idOf(payment), invoice.id, payment.date, num(payment.amount), nil(payment.method), nil(payment.reference),
-          payment.receivedBy || null, payment.createdAt || null, nil(payment.collectedBy), nil(payment.collectedAt), nil(payment.settledId), nil(payment.accountPaymentId));
+          payment.receivedBy || null, payment.createdAt || null, nil(payment.collectedBy), nil(payment.collectedAt), nil(payment.settledId), nil(payment.accountPaymentId), nil(payment.costRef));
       });
     }
     for (const job of data.maintenance) {
       run(`INSERT INTO maintenance (id, car_id, type, description, date, mileage, cost, currency, vendor, status, next_service_km,
-            next_service_date, notes, created_at, created_by, updated_at, paid_by, settled_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            next_service_date, notes, created_at, created_by, updated_at, paid_by, settled_id, rental_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         job.id, job.carId, job.type, nil(job.description), job.date, num(job.mileage), num(job.cost), job.currency === 'LBP' ? 'LBP' : 'USD', nil(job.vendor),
         job.status || 'scheduled', num(job.nextServiceKm), nil(job.nextServiceDate), nil(job.notes),
-        job.createdAt || null, job.createdBy || null, job.updatedAt || null, nil(job.paidBy), nil(job.settledId));
+        job.createdAt || null, job.createdBy || null, job.updatedAt || null, nil(job.paidBy), nil(job.settledId), nil(job.rentalId));
     }
     for (const expense of data.expenses) {
-      run(`INSERT INTO expenses (id, date, category, car_id, amount, currency, vendor, description, payment_method, reference, mileage, created_at, created_by, paid_by, settled_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      run(`INSERT INTO expenses (id, date, category, car_id, amount, currency, vendor, description, payment_method, reference, mileage, created_at, created_by, paid_by, settled_id, rental_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         expense.id, expense.date, expense.category, nil(expense.carId), num(expense.amount), expense.currency === 'LBP' ? 'LBP' : 'USD', nil(expense.vendor),
         nil(expense.description), nil(expense.paymentMethod), nil(expense.reference), num(expense.mileage), expense.createdAt || null, expense.createdBy || null,
-        nil(expense.paidBy), nil(expense.settledId));
+        nil(expense.paidBy), nil(expense.settledId), nil(expense.rentalId));
     }
     for (const damage of data.damages || []) {
       run(`INSERT INTO damages (id, car_id, at, description, amount, method, paid_on, notes, rental_id, customer_id, payment_id, received_by, outside, payer_name, payer_phone, invoice_id, created_at, created_by, updated_at, collected_by, collected_at)

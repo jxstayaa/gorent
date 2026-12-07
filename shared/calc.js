@@ -7,6 +7,14 @@ const DAY = 24 * HOUR;
 export const round2 = (n) => Math.round((+n || 0) * 100) / 100;
 const num = (v) => (v === '' || v == null ? 0 : +v || 0);
 
+/**
+ * The customer paid one of our costs himself (a repair, fuel while the car was out) and it was taken off what he
+ * owes. It is recorded as a payment on the rental's invoice so his balance drops, but no money came in, so cash
+ * totals ("Collected") leave it out. costRef points at the cost: "maintenance:<id>" or "expenses:<id>".
+ */
+export const PAID_BY_CUSTOMER = 'Paid by customer';
+export const isPaidByCustomer = (payment) => !!payment?.costRef;
+
 /** Stored return for a rental whose end is not agreed yet. The car stays booked until it is back. */
 export const OPEN_RETURN = '9999-12-31T23:59';
 

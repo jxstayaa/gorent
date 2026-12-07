@@ -1,4 +1,4 @@
-import { invoiceTotals, rentalTotals, round2 } from './calc.js';
+import { invoiceTotals, rentalTotals, round2, isPaidByCustomer } from './calc.js';
 import { toUsd } from './currency.js';
 
 /** Km driven on one rental, or null when unknown. A pick-up reading of 0 means it was never entered, not a new car. */
@@ -155,7 +155,7 @@ export function carReport(data, carId, from, to, now = new Date()) {
   const expenseLbp = sum(expenses.filter((e) => !expenseUsd(e)), (e) => +e.amount || 0);
   const costs = round2(maintenanceCost + expenseCost);
   const profit = round2(revenue - costs);
-  const collected = sum(payments, (p) => +p.amount || 0);
+  const collected = sum(payments.filter((p) => !isPaidByCustomer(p)), (p) => +p.amount || 0);
   const balance = sum(invoices, (i) => Math.max(0, i.totals.balance));
   const car = data.cars.find((c) => c.id === carId);
   const actual = data.rentals.filter((r) => byCar(r) && ['active', 'completed'].includes(r.status));

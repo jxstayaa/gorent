@@ -5,7 +5,7 @@ import { PageHeader, Card, Search, Empty, FormModal, Field, Select, useForm, Lin
 import { moneyAmount, fmtDate, matches, sortBy, carLabel, todayStr, inRange, downloadFile, toCsv, looksLikeLbp } from '../util.js';
 import { agencyExpenses } from '../../shared/reporting.js';
 import { trackerHint } from '../components/Live.jsx';
-import { PaidByField, PaidByNote } from './Staff.jsx';
+import { PaidByField, PaidByNote, paidByText } from './Staff.jsx';
 
 export function ExpenseForm({ item, preset = {}, onClose }) {
   const s = settings.value;
@@ -41,7 +41,7 @@ export function ExpenseForm({ item, preset = {}, onClose }) {
         <Field label="Vendor / paid to" hint={<>Saved vendors. <Link href="/vendors">Add one</Link> if it is missing.</>}>
           <Select placeholder="— Select vendor —" options={vendorOptions} {...f.bind('vendor')} />
         </Field>
-        <Field label="Payment method"><Select options={s.paymentMethods || []} placeholder="—" {...f.bind('paymentMethod')} /></Field>
+        {!(f.v.byCustomer ?? !!f.v.rentalId) && <Field label="Payment method"><Select options={s.paymentMethods || []} placeholder="—" {...f.bind('paymentMethod')} /></Field>}
         <PaidByField f={f} />
         {f.v.carId && <Field label="Odometer (km)" hint={trackerHint(f.v.carId) || 'Optional. Saved in the car’s mileage history (e.g. at a fuel stop).'}><input type="number" step="any" min="0" {...f.bind('mileage')} /></Field>}
         <Field label="Description" span="2"><input {...f.bind('description')} /></Field>
@@ -68,7 +68,7 @@ export function Expenses() {
 
   const exportCsv = () => downloadFile(`expenses-${todayStr()}.csv`, toCsv([
     ['Date', 'Category', 'Car', 'Vendor', 'Description', 'Method', 'Paid by', 'Reference', 'Cost', 'Currency'],
-    ...rows.map((e) => [e.date, e.category, byId('cars', e.carId)?.plate, e.vendor, e.description, e.paymentMethod, e.paidBy || 'Company', e.reference, e.amount, e.currency === 'LBP' ? 'L.L' : 'US$']),
+    ...rows.map((e) => [e.date, e.category, byId('cars', e.carId)?.plate, e.vendor, e.description, e.paymentMethod, paidByText(e), e.reference, e.amount, e.currency === 'LBP' ? 'L.L' : 'US$']),
   ]), 'text/csv');
 
   return (

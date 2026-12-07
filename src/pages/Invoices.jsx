@@ -3,7 +3,7 @@ import { api } from '../api.js';
 import { data, byId, act, settings, isAdmin } from '../store.js';
 import { PageHeader, Card, Badge, Tabs, Search, Empty, FormModal, Field, Select, useForm, RowLink, Link, go, DateRange, Stat, DateInput } from '../components/ui.jsx';
 import { money, fmtDate, matches, sortBy, carLabel, todayStr, inRange, downloadFile, toCsv, daysUntil } from '../util.js';
-import { invoiceTotals } from '../../shared/calc.js';
+import { invoiceTotals, isPaidByCustomer, round2 } from '../../shared/calc.js';
 import { CollectedFields, CollectorForm, collectedLabel } from './Staff.jsx';
 
 export function InvoiceForm({ invoice, onClose }) {
@@ -148,6 +148,9 @@ export function InvoiceDetail({ id }) {
   const car = byId('cars', inv.carId);
   const rental = inv.rentalId && byId('rentals', inv.rentalId);
   const s = settings.value;
+  // Costs the customer paid himself are taken off the bill; "Paid" is then the money he actually handed over
+  const byCustomer = (inv.payments || []).filter(isPaidByCustomer);
+  const cashPaid = round2(t.paid - byCustomer.reduce((sum, p) => sum + (+p.amount || 0), 0));
   const co = s.company || {};
   const isVoid = inv.status === 'void';
 
@@ -187,7 +190,8 @@ export function InvoiceDetail({ id }) {
               {t.discount > 0 && <><span>Discount{t.discountRate != null ? ` (${t.discountRate}%)` : ''}</span><span>−{money(t.discount)}</span></>}
               {inv.applyVat !== false && +inv.taxRate > 0 && <><span>VAT ({inv.taxRate}%)</span><span>{money(t.tax)}</span></>}
               <strong>Total</strong><strong>{money(t.total)}</strong>
-              <span>Paid</span><span>{money(t.paid)}</span>
+              {byCustomer.map((p) => <><span>Less: {p.reference} · paid by customer on {fmtDate(p.date)}</span><span>−{money(p.amount)}</span></>)}
+              {(cashPaid > 0 || !byCustomer.length) && <><span>Paid</span><span>{money(cashPaid)}</span></>}
               <strong>Balance due</strong><strong>{money(t.balance)}</strong>
             </div>
             {inv.notes && <p class="pre">{inv.notes}</p>}
@@ -201,8 +205,9 @@ export function InvoiceDetail({ id }) {
                 <li>
                   <div><strong>{money(p.amount)}</strong> · {p.method}<div class="muted sm">{fmtDate(p.date)}{p.reference && ` · ${p.reference}`}{p.receivedBy && ` · ${p.receivedBy}`}</div>
                     {p.collectedBy && <div class="sm"><Link href={`/employees/${encodeURIComponent(p.collectedBy)}`}>{collectedLabel(p)}</Link></div>}</div>
+                  {isPaidByCustomer(p) ? <span class="muted sm nowrap" title="Change or delete it on the Maintenance or Expenses page">From a cost</span> : <>
                   {(!!data.value.employees?.length || p.collectedBy) && <button class="btn sm ghost" onClick={() => setModal({ collector: p })} title="Who collected this money, and when">{p.collectedBy ? 'Change' : 'Collected by…'}</button>}
-                  {isAdmin.value && <button class="icon-btn" onClick={() => delPayment(p)} aria-label="Remove payment">✕</button>}
+                  {isAdmin.value && <button class="icon-btn" onClick={() => delPayment(p)} aria-label="Remove payment">✕</button>}</>}
                 </li>
               ))}
             </ul>

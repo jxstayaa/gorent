@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useState, useEffect } from 'preact/hooks';
 import { api } from '../api.js';
 import { data, byId, settings, isAdmin, act } from '../store.js';
 import { PageHeader, Card, Empty, Link, Stat, Tabs, DateRange, Search, Badge, Field, Select, FormModal, useForm } from '../components/ui.jsx';
@@ -6,7 +6,7 @@ import { DateTimeInput } from '../components/DateTimeInput.jsx';
 import { StaffPeriodReport } from '../components/StaffReport.jsx';
 import { moneyAmount, money, num, fmtDate, fmtDateTime, todayStr, nowLocal, downloadFile, toCsv, inRange, matches } from '../util.js';
 import { LBP_PER_USD, toUsd } from '../../shared/currency.js';
-import { round2 } from '../../shared/calc.js';
+import { round2, rentalSegments } from '../../shared/calc.js';
 import { staffPayments, staffCollections, groupPayments, paymentTotals, missingDetails, collectionFlags, entryDelayHours, staffMember, weekOf, monthOf } from '../../shared/staff.js';
 
 const KIND = {
@@ -33,19 +33,63 @@ const staffNames = (current) => {
 };
 
 /** "Paid by" for a cost form bound to `f`: the company, or a staff member (out of his own pocket). */
-export function PaidByField({ f }) {
-  if (!hasEmployees() && !f.v.paidBy) return null;
+const CUSTOMER = '@customer';
+
+/** Rentals of this car that can take a cost: out now first, then the most recent returns. */
+export function carRentals(carId) {
+  if (!carId) return [];
+  return (data.value?.rentals || [])
+    .filter((r) => (r.status === 'active' || r.status === 'completed') && rentalSegments(r).some((s) => s.carId === carId))
+    .sort((a, b) => (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1) || String(b.startDate).localeCompare(String(a.startDate)));
+}
+const rentalOption = (r) => `${r.number} · ${byId('customers', r.customerId)?.name || '—'} · ${fmtDate(r.startDate)} → ${r.status === 'active' ? 'still out' : fmtDate(r.returnDate)}`;
+
+/**
+ * "Paid by" for a cost form bound to `f`: the company, a staff member (out of his own pocket), or the customer
+ * who had the car (taken off what he owes on that rental). `onCustomer` lets the form adjust itself (e.g. status).
+ */
+export function PaidByField({ f, onCustomer }) {
+  const byCustomer = f.v.byCustomer ?? !!f.v.rentalId;
+  const rentals = carRentals(f.v.carId);
+  // A different car has different rentals: point at the one out now, or the latest
+  useEffect(() => {
+    if (byCustomer && !rentals.some((r) => r.id === f.v.rentalId)) f.setV((v) => ({ ...v, rentalId: rentals[0]?.id || '' }));
+  }, [byCustomer, f.v.carId]);
+  const pick = (e) => {
+    const who = e.currentTarget.value;
+    if (who === CUSTOMER) f.setV((v) => ({ ...v, byCustomer: true, paidBy: '', currency: 'USD', rentalId: v.rentalId || rentals[0]?.id || '', ...(onCustomer?.(v) || {}) }));
+    else f.setV((v) => ({ ...v, byCustomer: false, paidBy: who, rentalId: '' }));
+  };
+  const hint = byCustomer ? 'No cash moves: it is taken off what the customer owes'
+    : f.v.paidBy ? `${f.v.paidBy} paid it from his own pocket` : 'Paid by the office';
   return (
-    <Field label="Paid by" hint={f.v.paidBy ? `${f.v.paidBy} paid it from his own pocket` : 'Paid by the office'}>
-      <Select options={[{ value: '', label: 'Company' }, ...staffNames(f.v.paidBy).map((n) => ({ value: n, label: n }))]} {...f.bind('paidBy')} />
-    </Field>
+    <>
+      <Field label="Paid by" hint={hint}>
+        <Select options={[{ value: '', label: 'Company' }, ...staffNames(f.v.paidBy).map((n) => ({ value: n, label: n })), { value: CUSTOMER, label: 'Customer – take off the rental' }]}
+          value={byCustomer ? CUSTOMER : f.v.paidBy || ''} onChange={pick} />
+      </Field>
+      {byCustomer && (
+        <Field label="Rental *" hint={!f.v.carId ? 'Pick the car first' : rentals.length ? 'The customer who had the car' : 'This car has no rental to take it off'}>
+          <Select required placeholder="Select…" options={rentals.map((r) => ({ value: r.id, label: rentalOption(r) }))} value={f.v.rentalId || ''}
+            onChange={(e) => { const id = e.currentTarget.value; f.setV((v) => ({ ...v, rentalId: id })); }} />
+        </Field>
+      )}
+    </>
   );
 }
 
 /** "Paid by Hasan" link under a cost in a list, or nothing. */
-export const PaidByNote = ({ row }) => (row.paidBy
-  ? <div class="sm"><Link href={`/employees/${encodeURIComponent(row.paidBy)}`}>Paid by {row.paidBy}</Link></div>
-  : null);
+export const PaidByNote = ({ row }) => {
+  const r = row.rentalId && byId('rentals', row.rentalId);
+  if (r) return <div class="sm"><Link href={`/rentals/${r.id}`}>Paid by customer · {r.number}</Link></div>;
+  return row.paidBy ? <div class="sm"><Link href={`/employees/${encodeURIComponent(row.paidBy)}`}>Paid by {row.paidBy}</Link></div> : null;
+};
+
+/** "Paid by" in a CSV export. */
+export const paidByText = (row) => {
+  const r = row.rentalId && byId('rentals', row.rentalId);
+  return r ? `Customer (${r.number})` : row.paidBy || 'Company';
+};
 
 /**
  * "Collected by" and "Collected at" for a payment form bound to `f`. Picking a person fills in the time now;

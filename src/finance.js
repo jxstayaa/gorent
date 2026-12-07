@@ -2,7 +2,7 @@ import { agencyExpenses, carReport, earnedRevenue } from '../shared/reporting.js
 import { toUsd } from '../shared/currency.js';
 // Derived numbers used by the dashboard, car pages and reports.
 
-import { invoiceTotals, rentalTotals, rentalAccount, rentalSegments, round2 } from '../shared/calc.js';
+import { invoiceTotals, rentalTotals, rentalAccount, rentalSegments, round2, isPaidByCustomer } from '../shared/calc.js';
 import { data, settings } from './store.js';
 import { inRange, daysUntil, todayStr } from './util.js';
 
@@ -32,11 +32,12 @@ export function revenueIn(from, to, filter = () => true) {
   return round2(earnedRevenue(data.value, from, to).filter(filter).reduce((s, x) => s + x.amount, 0));
 }
 export const revenueRows = (from, to) => earnedRevenue(data.value, from, to);
+/** Money that actually came in. A cost the customer paid himself lowers his balance but brings in no money. */
 export function collectedIn(from, to, filter = () => true) {
   let sum = 0;
   for (const i of data.value.invoices) {
     if (i.status === 'void' || !filter(i)) continue;
-    for (const p of i.payments || []) if (inRange(p.date, from, to)) sum += +p.amount || 0;
+    for (const p of i.payments || []) if (inRange(p.date, from, to) && !isPaidByCustomer(p)) sum += +p.amount || 0;
   }
   return round2(sum);
 }
