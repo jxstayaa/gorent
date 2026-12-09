@@ -28,7 +28,7 @@ export const DEFAULT_SETTINGS = {
     'The renter is responsible for traffic fines, tolls and damages incurred during the rental period.',
   carCategories: ['Economy', 'Compact', 'Sedan', 'SUV', 'Luxury', 'Van', 'Pickup'],
   maintenanceTypes: ['Oil change', 'Tires', 'Brakes', 'Battery', 'General service', 'Inspection', 'Body repair', 'Mechanical repair', 'Cleaning', 'Other'],
-  expenseCategories: ['Fuel', 'Insurance', 'Registration', 'Cleaning', 'Parking', 'Salaries', 'Rent', 'Utilities', 'Marketing', 'Car purchase / lease', 'Other'],
+  expenseCategories: ['Fuel', 'Insurance', 'Registration', 'Cleaning', 'Parking', 'Salaries', 'Rent', 'Utilities', 'Marketing', 'Car Lease', 'Other'],
   extrasCatalog: [
     { name: 'GPS', price: 5, perDay: true },
     { name: 'Child seat', price: 4, perDay: true },
@@ -104,7 +104,29 @@ function migrate(database) {
   dropFines(database);
   ensureAccounts(database);
   ensureCustomerPaidCosts(database);
+  ensureCarInitialCost(database);
   convertInvoiceDatesToDayFirst(database);
+}
+
+// A car's purchase price plus the fees ticked as "initial cost" are capital, kept out of the monthly profit.
+// A sold car keeps its sale date and price so its lifetime result can be shown.
+function ensureCarInitialCost(database) {
+  const cars = database.prepare('PRAGMA table_info(cars)').all();
+  if (cars.length && !cars.some((c) => c.name === 'sale_date')) database.exec('ALTER TABLE cars ADD COLUMN sale_date TEXT');
+  if (cars.length && !cars.some((c) => c.name === 'sale_price')) database.exec('ALTER TABLE cars ADD COLUMN sale_price REAL');
+  const expenses = database.prepare('PRAGMA table_info(expenses)').all();
+  if (expenses.length && !expenses.some((c) => c.name === 'initial_cost')) database.exec('ALTER TABLE expenses ADD COLUMN initial_cost INTEGER NOT NULL DEFAULT 0');
+  // "Car purchase / lease" becomes "Car Lease": a car that is bought goes into its initial cost instead.
+  const cats = database.prepare("SELECT value FROM settings WHERE key = 'expenseCategories'").get();
+  if (cats) {
+    try {
+      const list = JSON.parse(cats.value);
+      if (Array.isArray(list) && list.includes('Car purchase / lease')) {
+        database.prepare("UPDATE settings SET value = ? WHERE key = 'expenseCategories'").run(JSON.stringify(list.map((c) => (c === 'Car purchase / lease' ? 'Car Lease' : c))));
+      }
+    } catch { /* leave an unreadable list alone */ }
+  }
+  if (expenses.length) database.prepare("UPDATE expenses SET category = 'Car Lease' WHERE category = 'Car purchase / lease'").run();
 }
 
 // A repair or fuel the customer paid himself, taken off his rental: the cost points at the rental (rental_id) and
@@ -386,7 +408,7 @@ function load(database) {
       category: str(row.category), transmission: str(row.transmission), fuel: str(row.fuel), seats: row.seats,
       vin: str(row.vin), mileage: row.mileage, dailyRate: row.daily_rate, weeklyRate: row.weekly_rate,
       monthlyRate: row.monthly_rate, deposit: row.deposit, status: row.status, purchaseDate: str(row.purchase_date),
-      purchasePrice: row.purchase_price, insuranceExpiry: str(row.insurance_expiry), registrationExpiry: str(row.registration_expiry),
+      purchasePrice: row.purchase_price, saleDate: str(row.sale_date), salePrice: row.sale_price ?? null, insuranceExpiry: str(row.insurance_expiry), registrationExpiry: str(row.registration_expiry),
       nextServiceKm: row.next_service_km, nextServiceDate: str(row.next_service_date), notes: str(row.notes),
       createdAt: row.created_at, createdBy: row.created_by, updatedAt: row.updated_at,
     })),
@@ -450,7 +472,7 @@ function load(database) {
     expenses: database.prepare('SELECT * FROM expenses').all().map((row) => ({
       id: row.id, date: row.date, category: row.category, carId: row.car_id, amount: row.amount,
       currency: row.currency === 'LBP' ? 'LBP' : 'USD', vendor: str(row.vendor), description: str(row.description), paymentMethod: str(row.payment_method),
-      reference: str(row.reference), mileage: row.mileage ?? null, paidBy: str(row.paid_by), settledId: row.settled_id || '', rentalId: row.rental_id || '', createdAt: row.created_at, createdBy: row.created_by,
+      reference: str(row.reference), mileage: row.mileage ?? null, paidBy: str(row.paid_by), settledId: row.settled_id || '', rentalId: row.rental_id || '', initialCost: !!row.initial_cost, createdAt: row.created_at, createdBy: row.created_by,
     })),
     damages: database.prepare('SELECT * FROM damages').all().map((row) => ({
       id: row.id, carId: row.car_id, at: row.at, description: str(row.description), amount: row.amount,
@@ -508,13 +530,13 @@ function persist(database, data, extra) {
     for (const car of data.cars) {
       run(`INSERT INTO cars (id, plate, make, model, year, color, category, transmission, fuel, seats, vin, mileage,
             daily_rate, weekly_rate, monthly_rate, deposit, status, purchase_date, purchase_price, insurance_expiry,
-            registration_expiry, next_service_km, next_service_date, notes, created_at, created_by, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            registration_expiry, next_service_km, next_service_date, notes, created_at, created_by, updated_at, sale_date, sale_price)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         car.id, car.plate, car.make, car.model, int(car.year), nil(car.color), nil(car.category), nil(car.transmission),
         nil(car.fuel), int(car.seats), nil(car.vin), num(car.mileage), num(car.dailyRate), num(car.weeklyRate),
         num(car.monthlyRate), num(car.deposit), car.status || 'available', nil(car.purchaseDate), num(car.purchasePrice),
         nil(car.insuranceExpiry), nil(car.registrationExpiry), num(car.nextServiceKm), nil(car.nextServiceDate),
-        nil(car.notes), car.createdAt || null, car.createdBy || null, car.updatedAt || null);
+        nil(car.notes), car.createdAt || null, car.createdBy || null, car.updatedAt || null, nil(car.saleDate), num(car.salePrice));
     }
     for (const customer of data.customers) {
       const doc = customer.idDocument;
@@ -593,11 +615,11 @@ function persist(database, data, extra) {
         job.createdAt || null, job.createdBy || null, job.updatedAt || null, nil(job.paidBy), nil(job.settledId), nil(job.rentalId));
     }
     for (const expense of data.expenses) {
-      run(`INSERT INTO expenses (id, date, category, car_id, amount, currency, vendor, description, payment_method, reference, mileage, created_at, created_by, paid_by, settled_id, rental_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      run(`INSERT INTO expenses (id, date, category, car_id, amount, currency, vendor, description, payment_method, reference, mileage, created_at, created_by, paid_by, settled_id, rental_id, initial_cost)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         expense.id, expense.date, expense.category, nil(expense.carId), num(expense.amount), expense.currency === 'LBP' ? 'LBP' : 'USD', nil(expense.vendor),
         nil(expense.description), nil(expense.paymentMethod), nil(expense.reference), num(expense.mileage), expense.createdAt || null, expense.createdBy || null,
-        nil(expense.paidBy), nil(expense.settledId), nil(expense.rentalId));
+        nil(expense.paidBy), nil(expense.settledId), nil(expense.rentalId), bit(expense.initialCost));
     }
     for (const damage of data.damages || []) {
       run(`INSERT INTO damages (id, car_id, at, description, amount, method, paid_on, notes, rental_id, customer_id, payment_id, received_by, outside, payer_name, payer_phone, invoice_id, created_at, created_by, updated_at, collected_by, collected_at)

@@ -5,7 +5,7 @@ import { normalizePhone } from './phone.js';
 import { extractIdFields, validateIdDocument } from './id-document.js';
 import { transliterateArabic } from './transliterate.js';
 import { invoiceTotals } from './calc.js';
-import { agencyExpenses, carReport } from './reporting.js';
+import { agencyExpenses, carReport, carLifetime } from './reporting.js';
 
 test('day/month/year dates reject impossible dates', () => {
   assert.equal(displayDate('2026-11-02T13:00'), '02/11/2026');
@@ -127,4 +127,26 @@ test('car report keeps L.L costs apart and can merge them at 90,000 L.L per doll
   assert.equal(r.merged.expenseCost, 10);
   assert.equal(r.merged.costs, 40);
   assert.equal(r.merged.profit, r.revenue - 40);
+});
+
+test('initial cost of a car stays out of the monthly profit; lifetime shows depreciation once sold', () => {
+  const data = {
+    cars: [{ id: 'g', purchaseDate: '2026-11-25', purchasePrice: 110000 }],
+    invoices: [], rentals: [], maintenance: [{ carId: 'g', status: 'completed', date: '2026-12-10', cost: 200 }],
+    expenses: [
+      { carId: 'g', date: '2026-12-09', amount: 5600, currency: 'USD', initialCost: true, description: 'Registration' },
+      { carId: 'g', date: '2026-12-09', amount: 65, currency: 'USD', initialCost: true },
+      { carId: 'g', date: '2026-12-09', amount: 45, currency: 'USD', description: 'elzami' },
+    ],
+  };
+  const month = carReport(data, 'g', '2026-12-01', '2026-12-31', new Date('2026-12-31T12:00'));
+  assert.equal(month.costs, 245); assert.equal(month.expenses.length, 1);
+  let L = carLifetime(data, 'g', new Date('2026-12-31T12:00'));
+  assert.equal(L.initialCost, 115665); assert.equal(L.feesTotal, 5665);
+  assert.equal(L.runningCosts, 245); assert.equal(L.sold, false); assert.equal(L.depreciation, null);
+  assert.equal(L.toEarnBack, 115910);
+  data.cars[0].saleDate = '2031-11-25'; data.cars[0].salePrice = 60000;
+  L = carLifetime(data, 'g', new Date('2032-01-01T12:00'));
+  assert.equal(L.depreciation, 55665); assert.equal(L.net, -245 - 55665);
+  assert.ok(Math.abs(L.years - 5) < 0.01); assert.ok(Math.abs(L.perYear - 11133) < 5);
 });

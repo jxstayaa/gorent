@@ -135,7 +135,8 @@ export function carReport(data, carId, from, to, now = new Date()) {
   const invoices = data.invoices.filter((i) => byCar(i) && i.status !== 'void' && inPeriod(i.date, from, to)).map((i) => ({ ...i, totals: invoiceTotals(i) }));
   const payments = data.invoices.filter((i) => byCar(i) && i.status !== 'void').flatMap((i) => (i.payments || []).filter((p) => inPeriod(p.date, from, to)).map((p) => ({ ...p, invoiceId: i.id, invoiceNumber: i.number, customerId: i.customerId })));
   const maintenance = data.maintenance.filter((m) => byCar(m) && m.status === 'completed' && inPeriod(m.date, from, to));
-  const expenses = data.expenses.filter((e) => byCar(e) && inPeriod(e.date, from, to));
+  // Fees ticked as the car's initial cost are capital, not a running cost: see carLifetime.
+  const expenses = data.expenses.filter((e) => byCar(e) && !e.initialCost && inPeriod(e.date, from, to));
   const rentals = data.rentals.filter((r) => byCar(r) && (!to || r.startDate.slice(0, 10) <= to) && (!from || (r.returnDate || (r.status === 'active' ? '9999-12-31' : r.endDate)).slice(0, 10) >= from));
   const returned = data.rentals.filter((r) => byCar(r) && r.status === 'completed' && inPeriod(r.returnDate, from, to));
   const distance = round2(returned.reduce((sum, r) => sum + (rentalDriven(r) ?? 0), 0));
@@ -185,4 +186,30 @@ export function carReport(data, carId, from, to, now = new Date()) {
   const mergedProfit = round2(revenue - mergedCosts);
   const merged = { maintenanceCost: mergedMaintenance, expenseCost: mergedExpenses, costs: mergedCosts, profit: mergedProfit, margin: revenue ? round2(mergedProfit / revenue * 100) : 0, costPerKm: distance ? round2(mergedCosts / distance) : 0 };
   return { merged, costsLbp, invoices, payments, maintenance, expenses, rentals, returned: returned.length, distance, unknownKm, billedDays, rentalCount, revenue, tax, maintenanceCost, maintenanceLbp, expenseCost, expenseLbp, costs, profit, collected, balance, days, utilization, margin: revenue ? round2(profit / revenue * 100) : 0, revenuePerDay: billedDays ? round2(revenue / billedDays) : 0, costPerKm: distance ? round2(costs / distance) : 0 };
+}
+
+/**
+ * A car's whole life: what it cost to buy (purchase price + fees ticked as initial cost), what it earned and
+ * cost to run, and, once sold, how much value it lost. Initial cost never enters the monthly profit.
+ */
+export function carLifetime(data, carId, now = new Date()) {
+  const car = data.cars.find((c) => c.id === carId) || {};
+  const fees = data.expenses.filter((e) => e.carId === carId && e.initialCost).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const feesTotal = round2(fees.reduce((s, e) => s + toUsd(e.amount, e.currency), 0));
+  const purchasePrice = num(car.purchasePrice);
+  const initialCost = round2(purchasePrice + feesTotal);
+  const report = carReport(data, carId, '', '', now);
+  const revenue = report.revenue;
+  const runningCosts = report.merged.costs;
+  const operating = round2(revenue - runningCosts);
+  const sold = !!car.saleDate && car.salePrice != null && car.salePrice !== '';
+  const salePrice = sold ? num(car.salePrice) : null;
+  const end = sold ? new Date(`${car.saleDate}T00:00`) : now;
+  const years = car.purchaseDate ? Math.max(0, (+end - +new Date(`${car.purchaseDate}T00:00`)) / (365.25 * DAY)) : null;
+  const depreciation = sold ? round2(initialCost - salePrice) : null;
+  // Under a month owned, a yearly figure would mean nothing.
+  const perYear = sold && years >= 1 / 12 ? round2(depreciation / years) : null;
+  const net = sold ? round2(operating - depreciation) : null;
+  const toEarnBack = sold ? null : round2(Math.max(0, initialCost - operating));
+  return { purchasePrice, fees, feesTotal, initialCost, revenue, runningCosts, operating, sold, salePrice, years, depreciation, perYear, net, toEarnBack };
 }

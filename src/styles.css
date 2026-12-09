@@ -121,6 +121,7 @@ select { padding-right: 28px; }
 .toolbar select { width: auto; }
 .cols { display: grid; grid-template-columns: 320px 1fr; gap: 16px; align-items: start; }
 .cols > .side { order: 0; }
+.side-stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .cols > .main-col { min-width: 0; }
 .cols:has(> .main-col:first-child) { grid-template-columns: 1fr 320px; }
 

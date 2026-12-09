@@ -47,6 +47,7 @@ export function ExpenseForm({ item, preset = {}, onClose }) {
         <Field label="Description" span="2"><input {...f.bind('description')} /></Field>
         <Field label="Reference / receipt no." span="2"><input {...f.bind('reference')} /></Field>
       </div>
+      {f.v.carId && !f.v.rentalId && <label class="check"><input type="checkbox" {...f.bind('initialCost', 'checkbox')} /> Initial cost of this car (buying it, first registration, plates). Not a monthly expense: it stays out of the monthly profit.</label>}
     </FormModal>
   );
 }
@@ -58,17 +59,19 @@ export function Expenses() {
   const [edit, setEdit] = useState(null);
   const d = data.value;
   const rows = sortBy([...d.expenses, ...agencyExpenses(d.documents)].filter((e) => (!cat || e.category === cat) && inRange(e.date, range[0] || '0000', range[1] || '9999') && matches(e, q, ['description', 'vendor', 'reference', 'category', (x) => byId('cars', x.carId)?.plate])), (e) => e.date, -1);
-  const usdRows = rows.filter((e) => e.currency !== 'LBP');
+  // A car's initial cost is listed but not counted in the period's totals.
+  const counted = rows.filter((e) => !e.initialCost);
+  const usdRows = counted.filter((e) => e.currency !== 'LBP');
   const usdTotal = usdRows.reduce((s, e) => s + (+e.amount || 0), 0);
-  const lbpTotal = rows.filter((e) => e.currency === 'LBP').reduce((s, e) => s + (+e.amount || 0), 0);
+  const lbpTotal = counted.filter((e) => e.currency === 'LBP').reduce((s, e) => s + (+e.amount || 0), 0);
   const totalLabel = [(!lbpTotal || usdTotal) && moneyAmount(usdTotal, 'USD'), lbpTotal && moneyAmount(lbpTotal, 'LBP')].filter(Boolean).join(' · ');
   const byCat = {};
   for (const e of usdRows) byCat[e.category] = (byCat[e.category] || 0) + (+e.amount || 0);
   const top = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
 
   const exportCsv = () => downloadFile(`expenses-${todayStr()}.csv`, toCsv([
-    ['Date', 'Category', 'Car', 'Vendor', 'Description', 'Method', 'Paid by', 'Reference', 'Cost', 'Currency'],
-    ...rows.map((e) => [e.date, e.category, byId('cars', e.carId)?.plate, e.vendor, e.description, e.paymentMethod, paidByText(e), e.reference, e.amount, e.currency === 'LBP' ? 'L.L' : 'US$']),
+    ['Date', 'Category', 'Car', 'Vendor', 'Description', 'Method', 'Paid by', 'Reference', 'Cost', 'Currency', 'Initial cost'],
+    ...rows.map((e) => [e.date, e.category, byId('cars', e.carId)?.plate, e.vendor, e.description, e.paymentMethod, paidByText(e), e.reference, e.amount, e.currency === 'LBP' ? 'L.L' : 'US$', e.initialCost ? 'Yes' : '']),
   ]), 'text/csv');
 
   return (
@@ -84,7 +87,7 @@ export function Expenses() {
         <Search value={q} onInput={setQ} />
       </div>
       <div class="stats">
-        <Stat label="Total" value={totalLabel} sub={`${rows.length} entries`} />
+        <Stat label="Total" value={totalLabel} sub={`${counted.length} entries${rows.length > counted.length ? ` · ${rows.length - counted.length} initial cost not counted` : ''}`} />
         {top.slice(0, 4).map(([k, v]) => <Stat label={k} value={moneyAmount(v, 'USD')} sub={`${Math.round((v / (usdTotal || 1)) * 100)}%`} />)}
       </div>
       <Card flush>
@@ -95,7 +98,7 @@ export function Expenses() {
               <tr class="clickable" onClick={(ev) => { if (ev.target.closest('button,a')) return; e.agency ? go('/agency') : setEdit(e); }}>
                 <td>{fmtDate(e.date)}</td><td>{e.category}</td>
                 <td>{e.carId ? <Link href={`/cars/${e.carId}`}>{byId('cars', e.carId)?.plate}</Link> : <span class="muted">General</span>}</td>
-                <td>{e.description || '—'}{e.vendor && <div class="muted sm">{e.vendor}</div>}{e.agency && <div class="muted sm">Agency paper</div>}</td>
+                <td>{e.description || '—'}{e.vendor && <div class="muted sm">{e.vendor}</div>}{e.agency && <div class="muted sm">Agency paper</div>}{e.initialCost && <div class="muted sm">Initial cost of the car · not in monthly profit</div>}</td>
                 <td>{e.paymentMethod || '—'}<PaidByNote row={e} /></td>
                 <td class="r">{moneyAmount(e.amount, e.currency || 'USD')}</td>
                 <td class="r nowrap">

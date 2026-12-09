@@ -98,8 +98,8 @@ function authenticate(req) {
 
 const SCHEMAS = {
   cars: {
-    fields: ['plate', 'make', 'model', 'year', 'color', 'category', 'transmission', 'fuel', 'seats', 'vin', 'mileage', 'dailyRate', 'weeklyRate', 'monthlyRate', 'deposit', 'status', 'purchaseDate', 'purchasePrice', 'insuranceExpiry', 'registrationExpiry', 'nextServiceKm', 'nextServiceDate', 'notes'],
-    numbers: ['year', 'seats', 'mileage', 'dailyRate', 'weeklyRate', 'monthlyRate', 'deposit', 'purchasePrice', 'nextServiceKm'],
+    fields: ['plate', 'make', 'model', 'year', 'color', 'category', 'transmission', 'fuel', 'seats', 'vin', 'mileage', 'dailyRate', 'weeklyRate', 'monthlyRate', 'deposit', 'status', 'purchaseDate', 'purchasePrice', 'saleDate', 'salePrice', 'insuranceExpiry', 'registrationExpiry', 'nextServiceKm', 'nextServiceDate', 'notes'],
+    numbers: ['year', 'seats', 'mileage', 'dailyRate', 'weeklyRate', 'monthlyRate', 'deposit', 'purchasePrice', 'salePrice', 'nextServiceKm'],
     required: ['plate', 'make', 'model'],
   },
   customers: {
@@ -123,7 +123,7 @@ const SCHEMAS = {
     required: ['carId', 'type', 'date'],
   },
   expenses: {
-    fields: ['date', 'category', 'carId', 'amount', 'currency', 'vendor', 'description', 'paymentMethod', 'reference', 'mileage', 'paidBy', 'rentalId'],
+    fields: ['date', 'category', 'carId', 'amount', 'currency', 'vendor', 'description', 'paymentMethod', 'reference', 'mileage', 'paidBy', 'rentalId', 'initialCost'],
     numbers: ['amount', 'mileage'],
     required: ['date', 'category', 'amount'],
   },
@@ -183,6 +183,7 @@ function syncCar(carId) {
 
 function checkRental(r, selfId) {
   const car = mustFind('cars', r.carId, 'Car');
+  if (car.saleDate) fail(400, `${car.plate} was sold`);
   const customer = mustFind('customers', r.customerId, 'Customer');
   if (customer.blacklisted) fail(400, `${customer.name} is blacklisted`);
   const end = bookingEnd(r);
@@ -652,6 +653,17 @@ const hooks = {
       // rented / maintenance are derived – only available & out_of_service may be set by hand
       if (row.status === 'rented' || row.status === 'maintenance') delete row.status;
       if (existing && row.status === 'out_of_service' && existing.status === 'rented') fail(400, 'Car is currently rented');
+      // Sold: needs both the sale date and price; a sold car stays out of service so it cannot be rented again.
+      const sale = { saleDate: row.saleDate ?? existing?.saleDate ?? '', salePrice: row.salePrice !== undefined ? row.salePrice : existing?.salePrice ?? null };
+      if (sale.saleDate && sale.salePrice == null) fail(400, 'Enter the sale price');
+      if (!sale.saleDate && sale.salePrice != null) fail(400, 'Enter the sale date');
+      if (sale.salePrice != null && sale.salePrice < 0) fail(400, 'Sale price cannot be negative');
+      const purchased = row.purchaseDate ?? existing?.purchaseDate;
+      if (sale.saleDate && purchased && sale.saleDate < purchased) fail(400, 'Sale date is before the purchase date');
+      if (sale.saleDate) {
+        if (existing && existing.status === 'rented') fail(400, 'Car is currently rented');
+        row.status = 'out_of_service';
+      } else if (existing?.saleDate && 'saleDate' in row) row.status = 'available';
     },
     after(row, before, user) {
       // Typing a new odometer on the car is a correction, so it may go down as well as up
@@ -766,6 +778,10 @@ const hooks = {
       if (row.mileage != null && row.mileage < 0) fail(400, 'Odometer cannot be negative');
       checkPaidBy(row, existing);
       checkCustomerPaid('expenses', row, existing);
+      if ('initialCost' in row) row.initialCost = row.initialCost === true || row.initialCost === 'true' || row.initialCost === 1;
+      const merged = { ...(existing || {}), ...row };
+      if (merged.initialCost && !merged.carId) fail(400, 'Initial cost must be on a car');
+      if (merged.initialCost && merged.rentalId) fail(400, 'A cost the customer paid cannot be an initial cost');
     },
     after(row, before, user) {
       syncCustomerPaid('expenses', row, user);

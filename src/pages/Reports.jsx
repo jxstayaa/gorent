@@ -251,7 +251,7 @@ export function Reports() {
     const bucket = merged || currency !== 'LBP' ? byCat.USD : byCat.LBP;
     bucket[key] = (bucket[key] || 0) + (merged ? toUsd(amount, currency) : +amount || 0);
   };
-  for (const e of [...d.expenses, ...agencyExpenses(d.documents)]) if (matchesCar(e) && inRange(e.date, from, to)) addCat(e.category, e.amount, e.currency);
+  for (const e of [...d.expenses, ...agencyExpenses(d.documents)]) if (!e.initialCost && matchesCar(e) && inRange(e.date, from, to)) addCat(e.category, e.amount, e.currency);
   for (const m of d.maintenance) if (matchesCar(m) && m.status === 'completed' && inRange(m.date, from, to)) addCat(`Maintenance · ${m.type}`, m.cost, m.currency);
   const sortCats = (o) => Object.entries(o).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
   const cats = sortCats(byCat.USD);

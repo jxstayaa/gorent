@@ -2,8 +2,9 @@ import { useState } from 'preact/hooks';
 import { api } from '../api.js';
 import { data, byId, act, settings, isAdmin } from '../store.js';
 import { PageHeader, Card, Badge, Tabs, Search, Empty, FormModal, Field, Select, useForm, RowLink, Stat, Link, go, DateRange, DateInput } from '../components/ui.jsx';
-import { money, moneyAmount, num, fmtDate, fmtDateTime, matches, sortBy, carLabel } from '../util.js';
+import { money, moneyAmount, num, fmtDate, fmtDateTime, matches, sortBy, carLabel, todayStr } from '../util.js';
 import { carAlerts, carFinancials, invTotals, rentAccount } from '../finance.js';
+import { carLifetime } from '../../shared/reporting.js';
 import { RentalForm } from './Rentals.jsx';
 import { MaintenanceForm } from './Maintenance.jsx';
 import { ExpenseForm } from './Expenses.jsx';
@@ -50,12 +51,69 @@ export function CarForm({ car, onClose }) {
         <Field label="Next service at (km)"><input type="number" min="0" {...f.bind('nextServiceKm')} /></Field>
         <Field label="Purchase date"><DateInput {...f.bind('purchaseDate')} /></Field>
         <Field label="Purchase price"><input type="number" step="0.01" min="0" {...f.bind('purchasePrice')} /></Field>
-        {(!car || car.status === 'available' || car.status === 'out_of_service') && (
+        {!car?.saleDate && (!car || car.status === 'available' || car.status === 'out_of_service') && (
           <Field label="Status"><Select options={[{ value: 'available', label: 'Available' }, { value: 'out_of_service', label: 'Out of service' }]} {...f.bind('status')} /></Field>
         )}
       </div>
+      {car?.saleDate && <>
+        <h4 class="form-section">Sold</h4>
+        <div class="grid g4">
+          <Field label="Sale date"><DateInput {...f.bind('saleDate')} /></Field>
+          <Field label="Sale price"><input type="number" step="0.01" min="0" {...f.bind('salePrice')} /></Field>
+        </div>
+      </>}
       <Field label="Notes"><textarea rows="2" {...f.bind('notes')} /></Field>
     </FormModal>
+  );
+}
+
+/** Sell a car: it leaves the fleet (cannot be rented) and its lifetime result is worked out. */
+export function SellForm({ car, onClose }) {
+  const f = useForm({ saleDate: car.saleDate || todayStr(), salePrice: car.salePrice ?? '' });
+  const save = async () => {
+    if (await act(() => api.put(`/api/cars/${car.id}`, { saleDate: f.v.saleDate, salePrice: f.v.salePrice }), `${car.plate} marked as sold`)) onClose();
+  };
+  const undo = async () => {
+    if (confirm(`Undo the sale of ${car.plate}? It goes back into the fleet.`) && (await act(() => api.put(`/api/cars/${car.id}`, { saleDate: '', salePrice: '' }), 'Sale undone'))) onClose();
+  };
+  return (
+    <FormModal title={`Sell ${car.plate}`} onClose={onClose} onSubmit={save}
+      extraButtons={car.saleDate && <button type="button" class="btn ghost danger" onClick={undo}>Undo sale</button>}>
+      <p class="muted">A sold car cannot be rented any more. Its rentals, costs and invoices stay.</p>
+      <div class="grid g2">
+        <Field label="Sale date *"><DateInput required {...f.bind('saleDate')} /></Field>
+        <Field label="Sale price (US$) *"><input type="number" step="0.01" min="0" required {...f.bind('salePrice')} /></Field>
+      </div>
+    </FormModal>
+  );
+}
+
+/** Purchase price + initial fees, and the car's result over its whole life. Not part of any monthly profit. */
+function LifetimeCard({ car, onSell }) {
+  const L = carLifetime(data.value, car.id);
+  const yearsText = L.years == null ? '' : L.years >= 1 ? `${num(Math.round(L.years * 10) / 10)} years` : `${Math.max(0, Math.round(L.years * 12))} months`;
+  const row = (label, value, tone) => <><dt>{label}</dt><dd class={tone || ''}>{value}</dd></>;
+  return (
+    <Card title="Lifetime">
+      <dl class="kv">
+        {row('Purchase price', car.purchasePrice ? money(L.purchasePrice) : <span class="muted">Not entered (Edit)</span>)}
+        {row('Initial fees', <>{money(L.feesTotal)}{L.fees.map((e) => <div class="muted sm"><bdi>{e.description || e.category}</bdi> · {moneyAmount(e.amount, e.currency)}</div>)}</>)}
+        {row('Total initial cost', <strong>{money(L.initialCost)}</strong>)}
+        {row('Owned', [car.purchaseDate ? `since ${fmtDate(car.purchaseDate)}` : '', yearsText].filter(Boolean).join(' · ') || '—')}
+        {row('Rental revenue', money(L.revenue))}
+        {row('Running costs', `−${money(L.runningCosts)}`)}
+        {row('Running profit', money(L.operating), L.operating >= 0 ? 'pos' : 'neg')}
+        {L.sold ? <>
+          {row('Sold', `${fmtDate(car.saleDate)} · ${money(L.salePrice)}`)}
+          {row('Depreciation', <>{money(L.depreciation)}{L.perYear != null && <div class="muted sm">{money(L.perYear)} a year</div>}</>)}
+          {row('Lifetime net', <strong>{money(L.net)}</strong>, L.net >= 0 ? 'pos' : 'neg')}
+        </> : <>
+          {row('Still to earn back', money(L.toEarnBack))}
+        </>}
+      </dl>
+      <p class="muted sm">Initial cost is never counted in the monthly profit. Tick “Initial cost” on a car expense to add a fee here.</p>
+      {L.sold ? <button class="btn sm" onClick={onSell}>Change or undo sale</button> : car.status !== 'rented' && <button class="btn sm" onClick={onSell}>Sell car</button>}
+    </Card>
   );
 }
 
@@ -75,21 +133,22 @@ export function Cars() {
   const [edit, setEdit] = useState(null);
   const cars = data.value.cars;
   const tracked = Object.keys(data.value.tracking || {}).length > 0;
-  const count = (s) => cars.filter((c) => c.status === s).length;
-  const rows = sortBy(cars.filter((c) => (tab === 'all' || c.status === tab) && (!cat || c.category === cat) && matches(c, q, ['plate', 'make', 'model', 'color', 'vin'])), (c) => c.plate);
+  const count = (s) => cars.filter((c) => !c.saleDate && c.status === s).length;
+  const rows = sortBy(cars.filter((c) => (tab === 'all' ? !c.saleDate : tab === 'sold' ? !!c.saleDate : !c.saleDate && c.status === tab) && (!cat || c.category === cat) && matches(c, q, ['plate', 'make', 'model', 'color', 'vin'])), (c) => c.plate);
 
   return (
     <>
-      <PageHeader title="Fleet" sub={`${cars.length} vehicles`}>
+      <PageHeader title="Fleet" sub={`${cars.filter((c) => !c.saleDate).length} vehicles`}>
         <button class="btn primary" onClick={() => setEdit({})}>+ Add car</button>
       </PageHeader>
       <div class="toolbar">
         <Tabs value={tab} onChange={setTab} tabs={[
-          { value: 'all', label: 'All', count: cars.length },
+          { value: 'all', label: 'All', count: cars.filter((c) => !c.saleDate).length },
           { value: 'available', label: 'Available', count: count('available') },
           { value: 'rented', label: 'Rented', count: count('rented') },
           { value: 'maintenance', label: 'Maintenance', count: count('maintenance') },
           { value: 'out_of_service', label: 'Out of service', count: count('out_of_service') },
+          ...(cars.some((c) => c.saleDate) ? [{ value: 'sold', label: 'Sold', count: cars.filter((c) => c.saleDate).length }] : []),
         ]} />
         <span class="grow" />
         <Select options={settings.value.carCategories || []} placeholder="All categories" value={cat} onChange={(e) => setCat(e.currentTarget.value)} />
@@ -105,7 +164,7 @@ export function Cars() {
                   <td><strong class="plate">{c.plate}</strong></td>
                   <td>{c.make} {c.model} <span class="muted">{c.year}</span></td>
                   <td>{c.category || '—'}</td>
-                  <td><Badge status={c.status} /></td>
+                  <td>{c.saleDate ? <Badge status="sold">Sold</Badge> : <Badge status={c.status} />}</td>
                   {tracked && <td><LiveStatus carId={c.id} /></td>}
                   <td class="r nowrap">{num(Math.round(c.mileage || 0))} km</td>
                   <td class="r">{money(c.dailyRate)}</td>
@@ -150,14 +209,14 @@ export function CarDetail({ id }) {
   return (
     <>
       <div class="crumbs"><Link href="/cars">Fleet</Link> / {car.plate}</div>
-      <PageHeader title={`${car.make} ${car.model} ${car.year || ''}`} sub={<><strong class="plate">{car.plate}</strong> · {car.category || 'No category'} · {car.color || ''} <Badge status={car.status} /></>}>
-        {car.status !== 'out_of_service' && <button class="btn primary" onClick={() => setModal('rental')}>+ New rental</button>}
+      <PageHeader title={`${car.make} ${car.model} ${car.year || ''}`} sub={<><strong class="plate">{car.plate}</strong> · {car.category || 'No category'} · {car.color || ''} {car.saleDate ? <Badge status="sold">Sold {fmtDate(car.saleDate)}</Badge> : <Badge status={car.status} />}</>}>
+        {car.status !== 'out_of_service' && !car.saleDate && <button class="btn primary" onClick={() => setModal('rental')}>+ New rental</button>}
         <button class="btn" onClick={() => setModal('maint')}>+ Maintenance</button>
         <button class="btn" onClick={() => setModal('expense')}>+ Expense</button>
         <button class="btn" onClick={() => setDamageItem({})}>+ Damage</button>
         <button class="btn" onClick={() => setModal('odometer')}>Record odometer</button>
         <button class="btn" onClick={() => setModal('edit')}>Edit</button>
-        {(car.status === 'available' || car.status === 'out_of_service') && <button class="btn ghost" onClick={toggleService}>{car.status === 'out_of_service' ? 'Return to service' : 'Take out of service'}</button>}
+        {!car.saleDate && (car.status === 'available' || car.status === 'out_of_service') && <button class="btn ghost" onClick={toggleService}>{car.status === 'out_of_service' ? 'Return to service' : 'Take out of service'}</button>}
         {isAdmin.value && <button class="btn ghost danger" onClick={remove}>Delete</button>}
       </PageHeader>
 
@@ -174,7 +233,8 @@ export function CarDetail({ id }) {
       </div>
 
       <div class="cols">
-        <Card title="Details" class="side">
+        <div class="side side-stack">
+        <Card title="Details">
           <dl class="kv">
             <dt>Mileage</dt><dd><strong>{num(Math.round(car.mileage || 0))} km</strong>{track && <div class="muted sm">{track.obd ? 'From the car’s OBD' : track.lastReadingKm != null ? `${num(Math.round(track.lastReadingKm))} km read ${ago(track.lastReadingAt)} + ${num(track.gpsKmSinceReading || 0)} km GPS` : 'GPS'}</div>}</dd>
             {track && <><dt>GPS</dt><dd><LiveStatus carId={id} full />{track.driver && <div class="muted sm">Driver on the unit: {track.driver}</div>}</dd></>}
@@ -189,6 +249,8 @@ export function CarDetail({ id }) {
             {car.notes && <><dt>Notes</dt><dd class="pre">{car.notes}</dd></>}
           </dl>
         </Card>
+        <LifetimeCard car={car} onSell={() => setModal('sell')} />
+        </div>
         <Card flush class="main-col">
           <div class="card-tabs"><Tabs value={tab} onChange={setTab} tabs={[
             { value: 'rentals', label: 'Rentals', count: rentals.length },
@@ -220,7 +282,7 @@ export function CarDetail({ id }) {
             <thead><tr><th>Date</th><th>Category</th><th>Description</th><th class="r">Cost</th><th /></tr></thead>
             <tbody>{exps.map((e) => (
               <tr class="clickable" onClick={() => setExpItem(e)}>
-                <td>{fmtDate(e.date)}</td><td>{e.category}</td><td>{e.description || e.vendor || '—'}</td>
+                <td>{fmtDate(e.date)}</td><td>{e.category}</td><td>{e.description || e.vendor || '—'}{e.initialCost && <div class="muted sm">Initial cost · not in monthly profit</div>}</td>
                 <td class="r">{moneyAmount(e.amount, e.currency || 'USD')}</td>
                 <td class="r nowrap">
                   <button class="btn sm" onClick={(ev) => { ev.stopPropagation(); setExpItem(e); }}>Edit</button>
@@ -236,6 +298,7 @@ export function CarDetail({ id }) {
       </div>
 
       {modal === 'edit' && <CarForm car={car} onClose={() => setModal(null)} />}
+      {modal === 'sell' && <SellForm car={car} onClose={() => setModal(null)} />}
       {modal === 'rental' && <RentalForm preset={{ carId: id }} onClose={() => setModal(null)} />}
       {modal === 'maint' && <MaintenanceForm preset={{ carId: id }} onClose={() => setModal(null)} />}
       {maintItem && <MaintenanceForm item={maintItem} onClose={() => setMaintItem(null)} />}

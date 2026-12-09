@@ -55,7 +55,8 @@ export function maintenanceCostIn(from, to, filter = () => true, currency = 'USD
 }
 export function expensesIn(from, to, filter = () => true, currency = 'USD') {
   const rows = [...(data.value.expenses || []), ...agencyExpenses(data.value.documents)];
-  return costSum(rows.filter((e) => inRange(e.date, from, to) && filter(e)), (e) => e.amount, currency);
+  // A car's initial cost (purchase fees) is capital, never part of the period's costs.
+  return costSum(rows.filter((e) => !e.initialCost && inRange(e.date, from, to) && filter(e)), (e) => e.amount, currency);
 }
 export function outstanding(filter = () => true) {
   return round2(data.value.invoices.filter((i) => i.status !== 'void' && filter(i)).reduce((s, i) => s + Math.max(0, invTotals(i).balance), 0));
