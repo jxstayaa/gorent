@@ -1,5 +1,5 @@
 /** Fixed office rate used when L.L costs are merged into dollar reports. */
-export const LBP_PER_USD = 90000;
+export const LBP_PER_USD = 89500;
 
 export const isLbp = (currency) => currency === 'LBP';
 

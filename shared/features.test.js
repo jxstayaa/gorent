@@ -108,20 +108,20 @@ test('utilization clips to the observed period and merges overlapping rentals', 
   assert.equal(future.days, 0); assert.equal(future.utilization, 0);
 });
 
-test('car report keeps L.L costs apart and can merge them at 90,000 L.L per dollar', async () => {
+test('car report keeps L.L costs apart and can merge them at 89,500 L.L per dollar', async () => {
   const { carReport: report } = await import('./reporting.js');
   const { toUsd, LBP_PER_USD } = await import('./currency.js');
-  assert.equal(LBP_PER_USD, 90000);
-  assert.equal(toUsd(450000, 'LBP'), 5);
+  assert.equal(LBP_PER_USD, 89500);
+  assert.equal(toUsd(447500, 'LBP'), 5);
   assert.equal(toUsd(5, 'USD'), 5);
   const data = {
     cars: [{ id: 'c' }], rentals: [], invoices: [{ id: 'i', carId: 'c', status: 'sent', date: '2026-11-10', items: [{ qty: 1, unitPrice: 100 }], taxRate: 0, payments: [] }],
-    maintenance: [{ carId: 'c', status: 'completed', date: '2026-11-10', cost: 20, currency: 'USD' }, { carId: 'c', status: 'completed', date: '2026-11-10', cost: 900000, currency: 'LBP' }],
-    expenses: [{ carId: 'c', date: '2026-11-10', amount: 5, currency: 'USD' }, { carId: 'c', date: '2026-11-10', amount: 450000, currency: 'LBP' }],
+    maintenance: [{ carId: 'c', status: 'completed', date: '2026-11-10', cost: 20, currency: 'USD' }, { carId: 'c', status: 'completed', date: '2026-11-10', cost: 895000, currency: 'LBP' }],
+    expenses: [{ carId: 'c', date: '2026-11-10', amount: 5, currency: 'USD' }, { carId: 'c', date: '2026-11-10', amount: 447500, currency: 'LBP' }],
   };
   const r = report(data, 'c', '2026-11-01', '2026-11-30', new Date('2026-11-30T12:00'));
   assert.equal(r.costs, 25);
-  assert.equal(r.costsLbp, 1350000);
+  assert.equal(r.costsLbp, 1342500);
   assert.equal(r.profit, r.revenue - 25);
   assert.equal(r.merged.maintenanceCost, 30);
   assert.equal(r.merged.expenseCost, 10);
