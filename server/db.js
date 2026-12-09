@@ -38,6 +38,8 @@ export const DEFAULT_SETTINGS = {
   ],
   paymentMethods: ['Cash', 'Card', 'Bank transfer', 'Cheque'],
   softrasysEnabled: false,
+  // L.L per 1 US$, used to merge L.L costs into dollar totals
+  lbpRate: 89500,
   // The SOFTRASYS login is not a setting: it lives in the .env file (see server/env.js).
   softrasysLastSync: '',
   softrasysLastError: '',

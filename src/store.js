@@ -3,6 +3,7 @@
 
 import { signal, computed } from '@preact/signals';
 import { api } from './api.js';
+import { setLbpRate } from '../shared/currency.js';
 
 export const data = signal(null);
 export const loading = signal(false);
@@ -17,7 +18,10 @@ export const byId = (col, id) => data.value?.[col]?.find((x) => x.id === id);
 export async function reload() {
   loading.value = true;
   try {
-    data.value = await api.get('/api/bootstrap');
+    const next = await api.get('/api/bootstrap');
+    // Set the L.L rate before anything is drawn with the new data.
+    setLbpRate(next?.settings?.lbpRate);
+    data.value = next;
   } finally {
     loading.value = false;
   }

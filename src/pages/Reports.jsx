@@ -3,13 +3,13 @@ import { useState } from 'preact/hooks';
 import { data, byId, settings } from '../store.js';
 import { PageHeader, Card, DateRange, Link, Select } from '../components/ui.jsx';
 import { money, moneyAmount, num, sortBy, inRange, downloadFile, toCsv, todayStr, fmtDate, localDate } from '../util.js';
-import { LBP_PER_USD, toUsd } from '../../shared/currency.js';
+import { lbpRate, toUsd } from '../../shared/currency.js';
 import { revenueIn, revenueRows, collectedIn, maintenanceCostIn, expensesIn, carFinancials, invTotals, rentAccount } from '../finance.js';
 import { agencyExpenses } from '../../shared/reporting.js';
 import { round2 } from '../../shared/calc.js';
 
 const lbp = (n) => moneyAmount(n, 'LBP');
-const RATE_NOTE = `L.L converted at ${num(LBP_PER_USD)} L.L = 1 US$`;
+const rateNote = () => `L.L converted at ${num(lbpRate())} L.L = 1 US$`;
 const MODE_KEY = 'reports_currency';
 const pct = (part, whole) => (whole ? Math.round((part / whole) * 100) : 0);
 
@@ -113,7 +113,7 @@ function MonthlyChart({ rows, merged }) {
       <div class="rchart-legend">
         <span><i class="sw rev" /> Revenue (net)</span>
         <span><i class="sw cost" /> Costs</span>
-        <span class="muted">{merged ? `L.L included, ${RATE_NOTE}` : 'US$ costs only. L.L costs are not drawn.'}</span>
+        <span class="muted">{merged ? `L.L included, ${rateNote()}` : 'US$ costs only. L.L costs are not drawn.'}</span>
       </div>
       <div class="rchart-body">
         <div class="rchart-y">{ticks.map((t) => <span style={{ bottom: h(t) }}>{compactMoney(t)}</span>)}</div>
@@ -279,7 +279,7 @@ export function Reports() {
   const topCust = Object.entries(custRev).sort((a, b) => b[1] - a[1]).slice(0, 10);
 
   const exportCars = () => downloadFile(`car-profitability-${todayStr()}.csv`, toCsv(merged ? [
-    [`Period ${from || 'start'} to ${to || 'today'}`, `Costs in US$, ${RATE_NOTE}`],
+    [`Period ${from || 'start'} to ${to || 'today'}`, `Costs in US$, ${rateNote()}`],
     ['Plate', 'Car', 'Rentals', 'Days rented', 'Utilization %', 'Revenue US$', 'Maintenance US$ (incl. L.L)', 'Expenses US$ (incl. L.L)', 'Profit US$', 'Receipts in period US$', 'Balance on period invoices US$', 'Driven km on returns', 'Margin %'],
     ...perCar.map((x) => [x.c.plate, `${x.c.make} ${x.c.model}`, x.rentals, x.days, x.utilization, x.revenue, x.maintenance, x.expenses, x.profit, x.report.collected, x.report.balance, x.report.distance, x.margin]),
   ] : [
@@ -313,9 +313,9 @@ export function Reports() {
           <span class="rf-label">Currency</span>
           <div class="seg" role="radiogroup" aria-label="Report currency">
             <button type="button" role="radio" aria-checked={!merged} class={!merged ? 'active' : ''} onClick={() => setMode('separate')}>US$ and L.L separate</button>
-            <button type="button" role="radio" aria-checked={merged} class={merged ? 'active' : ''} onClick={() => setMode('merged')} title={RATE_NOTE}>Merged in US$</button>
+            <button type="button" role="radio" aria-checked={merged} class={merged ? 'active' : ''} onClick={() => setMode('merged')} title={rateNote()}>Merged in US$</button>
           </div>
-          <span class="rf-hint">{num(LBP_PER_USD)} L.L = 1 US$</span>
+          <span class="rf-hint">{num(lbpRate())} L.L = 1 US$</span>
         </div>
       </section>
 
@@ -323,7 +323,7 @@ export function Reports() {
         <div class="print-only report-brand"><strong>{company}</strong> · Financial report</div>
         <span><b>Period</b> {periodText}</span>
         <span><b>Scope</b> {scopeText}{selectedCar && <button class="link-btn no-print" onClick={() => setCarId('')}>Show all cars</button>}</span>
-        <span><b>Currency</b> {merged ? `US$ (${RATE_NOTE})` : 'US$, with L.L shown separately'}</span>
+        <span><b>Currency</b> {merged ? `US$ (${rateNote()})` : 'US$, with L.L shown separately'}</span>
         <span class="print-only"><b>Printed</b> {fmtDate(todayStr())}</span>
       </header>
       {badRange && <p class="notice">The start date must be on or before the end date.</p>}
@@ -359,7 +359,7 @@ export function Reports() {
             </tbody>
           </table>
           <p class="pnl-note">{merged
-            ? (costsLbp ? `Costs include ${lbp(costsLbp)} converted at ${num(LBP_PER_USD)} L.L = 1 US$ (${money(costs - maintenanceCostIn(from, to, matchesCar, 'USD') - expensesIn(from, to, matchesCar, 'USD'))}).` : 'No L.L costs in this period.')
+            ? (costsLbp ? `Costs include ${lbp(costsLbp)} converted at ${num(lbpRate())} L.L = 1 US$ (${money(costs - maintenanceCostIn(from, to, matchesCar, 'USD') - expensesIn(from, to, matchesCar, 'USD'))}).` : 'No L.L costs in this period.')
             : showLbp ? 'L.L costs are listed apart and are not subtracted from the US$ profit. Switch the currency to "Merged in US$" to include them.' : 'No L.L costs in this period.'}</p>
         </Card>
       </div>
@@ -427,7 +427,7 @@ export function Reports() {
             {catsLbp.length > 0 && cats.length > 0 && <h4 class="share-head">In US$ <span>{money(total(cats))}</span></h4>}
             {cats.length > 0 && <ShareBars rows={cats} format={money} total={total(cats)} />}
             {catsLbp.length > 0 && <><h4 class="share-head">In L.L <span>{lbp(total(catsLbp))}</span></h4><ShareBars rows={catsLbp} format={lbp} total={total(catsLbp)} /></>}
-            {merged && <p class="muted sm">{RATE_NOTE}</p>}
+            {merged && <p class="muted sm">{rateNote()}</p>}
           </> : <p class="empty">No costs in this period.</p>}
         </Card>
         <Card title="Top customers by revenue">
@@ -453,7 +453,7 @@ export function Reports() {
           </table></div> : <p class="empty">No employee account was closed in this period.</p>}
         </Card>
       )}
-      <p class="print-only report-foot">{company} · {periodText} · Revenue net of VAT, rent counted when earned · {merged ? RATE_NOTE : 'US$ and L.L kept separate'}</p>
+      <p class="print-only report-foot">{company} · {periodText} · Revenue net of VAT, rent counted when earned · {merged ? rateNote() : 'US$ and L.L kept separate'}</p>
     </div>
   );
 }

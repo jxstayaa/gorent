@@ -18,6 +18,7 @@ import { validateAgencyFile } from '../shared/files.js';
 import { kmAt, rentalAt } from '../shared/tracker.js';
 import { staffMember, staffPayments, staffCollections, paymentTotals } from '../shared/staff.js';
 import { openInvoices, allocate } from '../shared/accounts.js';
+import { validLbpRate, LBP_RATE_MIN, LBP_RATE_MAX } from '../shared/currency.js';
 import { bindTracker, startTracker, syncTracker, recordReading, linkVehicle, unlinkVehicle, resetCursor, unmatched } from './tracker.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -965,7 +966,11 @@ route('PUT', '/api/settings', ({ body }) => {
   if ('vatDefault' in body && typeof body.vatDefault !== 'boolean') fail(400, 'Default VAT selection must be true or false');
   if ('phoneCountry' in body && !getCountries().includes(body.phoneCountry)) fail(400, 'Select a valid default phone country');
   if ('softrasysEnabled' in body && typeof body.softrasysEnabled !== 'boolean') fail(400, 'Tracking on/off must be true or false');
-  const allowed = ['company', 'currency', 'taxRate', 'vatDefault', 'phoneCountry', 'graceHours', 'invoicePrefix', 'rentalPrefix', 'invoiceDueDays', 'invoiceFooter', 'contractTerms', 'carCategories', 'maintenanceTypes', 'expenseCategories', 'extrasCatalog', 'paymentMethods', 'softrasysEnabled'];
+  if ('lbpRate' in body) {
+    if (!validLbpRate(body.lbpRate)) fail(400, `L.L rate must be between ${LBP_RATE_MIN.toLocaleString('en-US')} and ${LBP_RATE_MAX.toLocaleString('en-US')} L.L per US$`);
+    body.lbpRate = +body.lbpRate;
+  }
+  const allowed = ['company', 'currency', 'taxRate', 'vatDefault', 'phoneCountry', 'graceHours', 'invoicePrefix', 'rentalPrefix', 'invoiceDueDays', 'invoiceFooter', 'contractTerms', 'carCategories', 'maintenanceTypes', 'expenseCategories', 'extrasCatalog', 'paymentMethods', 'softrasysEnabled', 'lbpRate'];
   for (const k of allowed) if (k in body) D.settings[k] = body[k];
   for (const k of ['taxRate', 'graceHours', 'invoiceDueDays']) D.settings[k] = +D.settings[k] || 0;
   // An empty password field keeps the saved one. The login is written to .env, not the database.

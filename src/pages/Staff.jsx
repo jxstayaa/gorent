@@ -5,7 +5,7 @@ import { PageHeader, Card, Empty, Link, Stat, Tabs, DateRange, Search, Badge, Fi
 import { DateTimeInput } from '../components/DateTimeInput.jsx';
 import { StaffPeriodReport } from '../components/StaffReport.jsx';
 import { moneyAmount, money, num, fmtDate, fmtDateTime, todayStr, nowLocal, downloadFile, toCsv, inRange, matches } from '../util.js';
-import { LBP_PER_USD, toUsd } from '../../shared/currency.js';
+import { lbpRate, toUsd } from '../../shared/currency.js';
 import { round2, rentalSegments } from '../../shared/calc.js';
 import { staffPayments, staffCollections, groupPayments, paymentTotals, missingDetails, collectionFlags, entryDelayHours, staffMember, weekOf, monthOf } from '../../shared/staff.js';
 
@@ -15,7 +15,7 @@ const KIND = {
   agency: { label: 'Agency paper', href: '/agency' },
 };
 const MODE_KEY = 'staff_currency';
-const RATE_NOTE = `L.L converted at ${num(LBP_PER_USD)} L.L = 1 US$`;
+const rateNote = () => `L.L converted at ${num(lbpRate())} L.L = 1 US$`;
 
 /** "$1,200.00 · 50,000 L.L": only the currencies that are not zero (US$ shown when both are zero). */
 export function bothCurrencies(amounts) {
@@ -222,7 +222,7 @@ export function StaffPage({ name }) {
     ...collected.map((r) => [r.collectedAt, weekOf(r.date).from, r.rentalNumber, r.invoiceNumber, customer(r.customerId), plate(r.carId), r.method, r.reference, r.amount,
       r.enteredAt, r.enteredBy, entryDelayHours(r), collectionFlags(r).join(', ')]),
   ] : [
-    ['Date', 'Week starting', 'Type', 'Category', 'What', 'Car', 'Vendor', 'Receipt no.', 'Amount', 'Currency', 'Entered by', 'Entered at', 'Missing', ...(merged ? [`In US$ (${num(LBP_PER_USD)} L.L = 1 US$)`] : [])],
+    ['Date', 'Week starting', 'Type', 'Category', 'What', 'Car', 'Vendor', 'Receipt no.', 'Amount', 'Currency', 'Entered by', 'Entered at', 'Missing', ...(merged ? [`In US$ (${num(lbpRate())} L.L = 1 US$)`] : [])],
     ...paid.map((r) => [r.date, weekOf(r.date).from, KIND[r.kind].label, r.category, r.what, plate(r.carId), r.vendor, r.reference,
       r.amount, r.currency === 'LBP' ? 'L.L' : 'US$', r.createdBy, r.createdAt, missingDetails(r).join(', '), ...(merged ? [toUsd(r.amount, r.currency)] : [])]),
   ]), 'text/csv');
@@ -241,7 +241,7 @@ export function StaffPage({ name }) {
       </div>
       {closing && <CloseForm person={person.name} collected={allCollected} paid={allPaid} show={show} onClose={() => setClosing(false)} />}
       {report && <StaffPeriodReport person={person.name} {...report} all={report.all || { collected: allCollected, paid: allPaid }}
-        show={show} showOne={showOne} rateNote={merged ? RATE_NOTE : ''} onClose={() => setReport(null)} />}
+        show={show} showOne={showOne} rateNote={merged ? rateNote() : ''} onClose={() => setReport(null)} />}
 
       {account === 'closed' && (closings.length ? (
         <Card title="Closed accounts" flush>
@@ -271,11 +271,11 @@ export function StaffPage({ name }) {
         <span class="grow" />
         <div class="seg" role="radiogroup" aria-label="Currency">
           <button type="button" role="radio" aria-checked={!merged} class={!merged ? 'active' : ''} onClick={() => setMode('separate')}>US$ and L.L separate</button>
-          <button type="button" role="radio" aria-checked={merged} class={merged ? 'active' : ''} onClick={() => setMode('merged')} title={RATE_NOTE}>Merged in US$</button>
+          <button type="button" role="radio" aria-checked={merged} class={merged ? 'active' : ''} onClick={() => setMode('merged')} title={rateNote()}>Merged in US$</button>
         </div>
         <Search value={q} onInput={setQ} />
       </div>
-      {merged && <p class="muted sm">{RATE_NOTE}</p>}
+      {merged && <p class="muted sm">{rateNote()}</p>}
       <div class="stats">
         <Stat label="Collected" value={show(inTotals.total)} sub={`${inTotals.count} payment${inTotals.count === 1 ? '' : 's'} from customers`} />
         <Stat label="Paid from his pocket" value={show(paidTotals.total)} sub={`${paidTotals.count} expense${paidTotals.count === 1 ? '' : 's'}, bills and papers`} />      </div>

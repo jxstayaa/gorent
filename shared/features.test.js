@@ -110,8 +110,8 @@ test('utilization clips to the observed period and merges overlapping rentals', 
 
 test('car report keeps L.L costs apart and can merge them at 89,500 L.L per dollar', async () => {
   const { carReport: report } = await import('./reporting.js');
-  const { toUsd, LBP_PER_USD } = await import('./currency.js');
-  assert.equal(LBP_PER_USD, 89500);
+  const { toUsd, lbpRate } = await import('./currency.js');
+  assert.equal(lbpRate(), 89500);
   assert.equal(toUsd(447500, 'LBP'), 5);
   assert.equal(toUsd(5, 'USD'), 5);
   const data = {
@@ -149,4 +149,15 @@ test('initial cost of a car stays out of the monthly profit; lifetime shows depr
   L = carLifetime(data, 'g', new Date('2032-01-01T12:00'));
   assert.equal(L.depreciation, 55665); assert.equal(L.net, -245 - 55665);
   assert.ok(Math.abs(L.years - 5) < 0.01); assert.ok(Math.abs(L.perYear - 11133) < 5);
+});
+
+test('the L.L rate comes from Settings; a typo falls back to the default', async () => {
+  const { toUsd, setLbpRate, lbpRate, validLbpRate } = await import('./currency.js');
+  try {
+    setLbpRate(100000); assert.equal(toUsd(1100000, 'LBP'), 11);
+    setLbpRate('89500'); assert.equal(toUsd(1100000, 'LBP'), 12.29);
+    assert.equal(validLbpRate(89500000), false); assert.equal(validLbpRate(895), false);
+    setLbpRate(89500000); assert.equal(lbpRate(), 89500);
+    setLbpRate(undefined); assert.equal(lbpRate(), 89500);
+  } finally { setLbpRate(89500); }
 });

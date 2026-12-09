@@ -3,13 +3,13 @@ import { Card, Stat, Link, Badge, Empty } from './ui.jsx';
 import { money, moneyAmount, num, fmtDate, downloadFile, toCsv, todayStr } from '../util.js';
 import { carReport, rentalDriven } from '../../shared/reporting.js';
 import { invoiceTotals } from '../../shared/calc.js';
-import { LBP_PER_USD, toUsd } from '../../shared/currency.js';
+import { lbpRate, toUsd } from '../../shared/currency.js';
 import { settings } from '../store.js';
 
 const inPeriod = (value, from, to) => !!value && (!from || String(value).slice(0, 10) >= from) && (!to || String(value).slice(0, 10) <= to);
 const label = (s) => (s ? String(s).replaceAll('_', ' ') : '—');
 const lbp = (n) => moneyAmount(n, 'LBP');
-const RATE_NOTE = `L.L converted at ${num(LBP_PER_USD)} L.L = 1 US$`;
+const rateNote = () => `L.L converted at ${num(lbpRate())} L.L = 1 US$`;
 /** One cost: L.L stays in L.L; when merged, its US$ value is shown beside it. */
 const costOf = (amount, currency, merged) => (currency === 'LBP' ? `${lbp(amount)}${merged ? ` (≈ ${money(toUsd(amount, 'LBP'))})` : ''}` : money(amount));
 /** The rental an invoice belongs to (null for damage paid by an outsider or invoices made by hand). */
@@ -51,7 +51,7 @@ export function CarReport({ car, data, from, to, merged = false }) {
   const lbpNote = !merged && raw.costsLbp ? ` · L.L costs not included: ${lbp(raw.costsLbp)}` : '';
   return <section class="car-report">
     <h2>{car.plate} · {car.make} {car.model} — detailed report <button class="btn sm no-print" onClick={printCarPdf}>Save PDF</button></h2>
-    <p class="muted">{fmtDate(from) === '—' ? 'Start' : fmtDate(from)} → {to ? fmtDate(to) : 'Today'}. Rent counts in the period it is earned (per day, or per month for monthly rentals); other revenue and costs use document dates. Receipts use payment dates. Balances include payments recorded to date. General overhead is excluded. {merged ? `Costs in US$, ${RATE_NOTE}.` : 'US$ and L.L costs are kept separate.'}</p>
+    <p class="muted">{fmtDate(from) === '—' ? 'Start' : fmtDate(from)} → {to ? fmtDate(to) : 'Today'}. Rent counts in the period it is earned (per day, or per month for monthly rentals); other revenue and costs use document dates. Receipts use payment dates. Balances include payments recorded to date. General overhead is excluded. {merged ? `Costs in US$, ${rateNote()}.` : 'US$ and L.L costs are kept separate.'}</p>
     <div class="stats">
       <Stat label="Net revenue" value={money(report.revenue)} sub={`${money(report.tax)} VAT invoiced`} />
       <Stat label="Receipts in period" value={money(report.collected)} />
@@ -95,7 +95,7 @@ export function CarReport({ car, data, from, to, merged = false }) {
         <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Vendor</th><th class="r">Cost</th></tr></thead>
         <tbody>{costs.map((c) => <tr><td>{fmtDate(c.date)}</td><td>{c.type}</td><td>{c.description || '—'}</td><td>{c.vendor || '—'}</td><td class="r">{costOf(c.amount, c.currency, merged)}</td></tr>)}</tbody>
         <tfoot>{merged
-          ? <tr><th colspan="4">Total direct costs ({RATE_NOTE})</th><th class="r">{money(report.costs)}</th></tr>
+          ? <tr><th colspan="4">Total direct costs ({rateNote()})</th><th class="r">{money(report.costs)}</th></tr>
           : <>
             <tr><th colspan="4">Total direct costs in US$</th><th class="r">{money(raw.costs)}</th></tr>
             {raw.costsLbp > 0 && <tr><th colspan="4">Total direct costs in L.L</th><th class="r">{lbp(raw.costsLbp)}</th></tr>}
@@ -157,14 +157,14 @@ function CarPdf({ car, data, from, to, report, raw, merged }) {
       {car.notes && <p class="pdf-note"><strong>Notes. </strong>{car.notes}</p>}
 
       <h2>Summary</h2>
-      <p class="pdf-note">Revenue is before tax. Rent counts in the period it is earned: each rented day, or each 30-day month of a monthly rental, with the month in progress counted in full. Pre-payments for later months count when those months start. Receipts are payments received in the period. {merged ? `Profit uses completed maintenance and expenses, with ${RATE_NOTE}.` : 'Dollar profit uses completed maintenance and expenses in US$. Amounts in L.L are listed separately and are not added into the dollar profit.'} Void invoices are shown below and are not included in the totals.</p>
+      <p class="pdf-note">Revenue is before tax. Rent counts in the period it is earned: each rented day, or each 30-day month of a monthly rental, with the month in progress counted in full. Pre-payments for later months count when those months start. Receipts are payments received in the period. {merged ? `Profit uses completed maintenance and expenses, with ${rateNote()}.` : 'Dollar profit uses completed maintenance and expenses in US$. Amounts in L.L are listed separately and are not added into the dollar profit.'} Void invoices are shown below and are not included in the totals.</p>
       <table class="pdf-table">
         <tbody>
           <tr><th>Net revenue</th><td>{money(report.revenue)}</td><th>VAT invoiced</th><td>{money(report.tax)}</td></tr>
           <tr><th>Receipts</th><td>{money(report.collected)}</td><th>Balance still due</th><td>{money(report.balance)}</td></tr>
           <tr><th>Maintenance (US$)</th><td>{money(raw.maintenanceCost)}</td><th>Maintenance (L.L)</th><td>{lbp(raw.maintenanceLbp)}</td></tr>
           <tr><th>Expenses (US$)</th><td>{money(raw.expenseCost)}</td><th>Expenses (L.L)</th><td>{lbp(raw.expenseLbp)}</td></tr>
-          {merged && <tr><th>Total costs, L.L merged</th><td>{money(report.costs)}</td><th>Rate</th><td>{num(LBP_PER_USD)} L.L = 1 US$</td></tr>}
+          {merged && <tr><th>Total costs, L.L merged</th><td>{money(report.costs)}</td><th>Rate</th><td>{num(lbpRate())} L.L = 1 US$</td></tr>}
           <tr><th>Direct profit</th><td>{money(report.profit)}</td><th>Margin</th><td>{report.margin}%</td></tr>
           <tr><th>Days rented</th><td>{num(report.billedDays)}</td><th>Utilization</th><td>{report.utilization}%</td></tr>
           <tr><th>Distance on returns</th><td>{num(report.distance)} km</td><th>Returns</th><td>{report.returned}</td></tr>

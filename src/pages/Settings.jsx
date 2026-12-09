@@ -31,6 +31,7 @@ function General() {
         <div class="grid g3">
           <Field label="Default phone country"><Select options={phoneCountries} {...f.bind('phoneCountry')} /></Field>
           <Field label="Currency"><Select options={CURRENCIES.includes(f.v.currency) ? CURRENCIES : [f.v.currency, ...CURRENCIES]} {...f.bind('currency')} /></Field>
+          <Field label="L.L rate (L.L for 1 US$)" hint="Turns L.L costs into dollars on the Dashboard, Reports and car profit. Changing it also changes past months."><input type="number" step="1" min="1000" max="1000000" required {...f.bind('lbpRate')} /></Field>
           <Field label="Default tax / VAT %"><input type="number" step="0.01" min="0" max="100" {...f.bind('taxRate')} /></Field>
           <Field label="Default invoice VAT"><span class="check"><input type="checkbox" {...f.bind('vatDefault', 'checkbox')} /> Apply VAT to new invoices</span></Field>
           <Field label="Grace period (hours)" hint="Late returns within this window aren't charged an extra day"><input type="number" min="0" step="0.5" {...f.bind('graceHours')} /></Field>
